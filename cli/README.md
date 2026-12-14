@@ -97,7 +97,16 @@ horus tune
 
 This runs the documented `device_config` and `settings` commands over adb to
 lift that limit for the whole phone. It lasts until a factory reset. Also allow
-Horus unrestricted battery use; Horus asks for this during setup.
+Horus unrestricted battery use; Horus asks for this during setup. The
+[Orca Server guide](../docs/orca-server.md#lift-androids-process-limit-horus-tune)
+lists the exact commands and how to undo them.
+
+### Orca Server over USB
+
+If the phone runs Orca Server without Tailscale, it listens on loopback only.
+`horus forward 6768` (or plain `adb forward tcp:6768 tcp:6768`) makes it
+reachable at `127.0.0.1:6768` for Orca Desktop on this computer. See the
+[Orca Server guide](../docs/orca-server.md).
 
 ## How it works
 

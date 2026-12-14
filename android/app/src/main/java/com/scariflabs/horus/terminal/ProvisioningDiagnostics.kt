@@ -8,7 +8,7 @@ internal object ProvisioningText {
   const val MAX_LINE_CHARS = 2048
   const val EMPTY = "No diagnostic output was captured."
   const val OMITTED = "Installer output was omitted because it contained no recognized safe diagnostic message."
-  val stages = setOf("start", "apk", "apk_failed", "base_ready", "github", "github_failed", "claude", "claude_failed", "codex", "codex_failed", "opencode", "opencode_failed", "normalize", "normalize_failed", "verify", "verify_failed", "ready")
+  val stages = setOf("start", "apk", "apk_failed", "base_ready", "github", "github_failed", "claude", "claude_failed", "codex", "codex_failed", "opencode", "opencode_failed", "orca", "orca_failed", "normalize", "normalize_failed", "verify", "verify_failed", "ready")
   private val rules = listOf(
     "no space left on device|ENOSPC" to "No space left on device.",
     "could not get lock|unable to (acquire.*lock|lock database)|failed to open apk database" to "Another package installation holds the package database lock.",
@@ -27,6 +27,7 @@ internal object ProvisioningText {
     "unable to select packages|could not find a repo|no such package|index not found" to "A required package is missing from the package list.",
     "command not found|no such file or directory" to "A required installation command or file was not found.",
     "^(E:|ERROR:|npm (error|ERR!)|dpkg: error|apk: error)" to "The package manager reported an installation error.",
+    "Orca Server needs Debian" to "Orca Server needs Debian (glibc). Add a Debian user in Settings.",
   ).map { (pattern, summary) -> Regex(pattern, RegexOption.IGNORE_CASE) to summary }
   private val safe = rules.map { it.second }.toSet() + setOf(EMPTY, OMITTED)
   fun summary(line: String): String? = if (line in safe) line else rules.firstOrNull { it.first.containsMatchIn(line) }?.second
@@ -50,6 +51,7 @@ internal data class ProvisioningResult(
     stage == "github_failed" -> "toolchain_github_install_failed"
     stage == "codex_failed" -> "toolchain_codex_install_failed"
     stage == "opencode_failed" -> "toolchain_opencode_install_failed"
+    stage == "orca_failed" -> "toolchain_orca_install_failed"
     stage == "normalize_failed" -> "toolchain_normalization_failed"
     stage == "verify_failed" || outcome == "incomplete" -> "toolchain_incomplete"
     else -> "toolchain_install_failed"

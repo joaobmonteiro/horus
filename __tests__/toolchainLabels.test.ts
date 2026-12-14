@@ -1,4 +1,14 @@
-import {formatSessionAge} from '../src/terminal/toolchainLabels';
+import {formatSessionAge, sessionTitle, toolchainInstallLabel} from '../src/terminal/toolchainLabels';
+import {TERMINAL_TOOLCHAIN_TARGETS} from '../src/native/NativeTerminalRuntime';
+
+describe('toolchain labels', () => {
+  test('names Orca Server in install screens and the session lists', () => {
+    expect(TERMINAL_TOOLCHAIN_TARGETS).toContain('orca');
+    expect(toolchainInstallLabel('orca')).toBe('Orca Server');
+    expect(sessionTitle({sessionId: 's-1-1', toolchain: 'orca', startedAtMs: 0})).toBe('Orca Server');
+    expect(sessionTitle({sessionId: 's-1-2', toolchain: 'shell', startedAtMs: 0})).toBe('Bare terminal');
+  });
+});
 
 describe('formatSessionAge', () => {
   const now = 1_700_000_000_000;

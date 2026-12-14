@@ -119,6 +119,12 @@ describe('request builders', () => {
     });
     expect(buildStartSessionRequest('req-3', {rows: 1})).toBeNull();
     expect(buildStartSessionRequest('req-4', {columns: 501})).toBeNull();
+    expect(buildStartSessionRequest('req-2-orca', {toolchain: 'orca'})).toEqual({
+      requestId: 'req-2-orca',
+      rows: 24,
+      columns: 80,
+      toolchain: 'orca',
+    });
     expect(buildStartSessionRequest('req-5', {toolchain: 'not-a-target' as never})).toBeNull();
     expect(buildStartSessionRequest('req-6', {countsAgainstSessionLimit: 'no' as never})).toBeNull();
     expect(buildStartSessionRequest('bad id!')).toBeNull();
@@ -411,6 +417,10 @@ describe('session list validator', () => {
     expect(isListTerminalSessionsResponse(list([{...session, command: ''}]), 'list-1')).toBe(false);
     expect(isListTerminalSessionsResponse(list([{...session, command: 7}]), 'list-1')).toBe(false);
     expect(isListTerminalSessionsResponse(list([{...session, command: 'x'.repeat(4097)}]), 'list-1')).toBe(false);
+  });
+
+  test('lists a running Orca Server session', () => {
+    expect(isListTerminalSessionsResponse(list([{...session, toolchain: 'orca', command: 'exec horus-orca serve'}]), 'list-1')).toBe(true);
   });
 });
 

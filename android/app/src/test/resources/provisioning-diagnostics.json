@@ -130,5 +130,13 @@
   {
     "raw": "(12/40) Installing zsh (5.9-r6)\nERROR: zsh-5.9-r6: failed to extract usr/bin/zsh-5.9: Too many links\nERROR: git-2.51.0-r0: Network unreachable\nERROR: unrecognized SYNTHETIC_SECRET",
     "safe": "Writing package files to the phone's storage failed.\nNetwork is unreachable while downloading packages.\nThe package manager reported an installation error."
+  },
+  {
+    "raw": "orca-install: Orca Server needs Debian (glibc); this Linux is Alpine (musl). Add a Debian user in Horus Settings.",
+    "safe": "Orca Server needs Debian (glibc). Add a Debian user in Settings."
+  },
+  {
+    "raw": "Orca Server needs Debian (glibc), and this Linux is Alpine. Add a Debian user in Horus Settings, then open Orca Server there.",
+    "safe": "Orca Server needs Debian (glibc). Add a Debian user in Settings."
   }
 ]

@@ -1,0 +1,150 @@
+#!/bin/sh
+# Horus: installs or updates Orca Server (https://github.com/stablyai/orca),
+# the headless Orca runtime, from its official release. Runs as root: the
+# app's Orca Server tile runs it on first open, `horus-orca update` later.
+#
+#   orca-install [--force] [latest|vX.Y.Z]
+#
+# The archive is checked against the SHA-256 the same release publishes
+# before anything is unpacked, and a build that cannot print its version
+# here is never made the current one.
+set -eu
+
+releases=${HORUS_ORCA_RELEASES:-https://github.com/stablyai/orca/releases}
+root=/opt/horus/orca-server
+bin_dir=/usr/local/bin
+sums_name=orca-server-sha256sums.txt
+launcher_mark='# horus-orca-launcher'
+
+fail() {
+  printf 'orca-install: %s\n' "$1" >&2
+  exit "${2:-1}"
+}
+
+force=false
+requested=latest
+for argument in "$@"; do
+  case "$argument" in
+    --force) force=true ;;
+    latest|v[0-9]*) requested=$argument ;;
+    *) fail "usage: orca-install [--force] [latest|vX.Y.Z]" 2 ;;
+  esac
+done
+
+[ "$(id -u)" = 0 ] || fail 'this needs root. Run: horus-orca update' 2
+
+# Orca Server ships glibc builds only.
+for musl in /lib/ld-musl-*.so.1; do
+  [ -e "$musl" ] && fail 'Orca Server needs Debian (glibc); this Linux is Alpine (musl). Add a Debian user in Horus Settings.' 3
+done
+case "$(uname -m)" in
+  aarch64|arm64) arch=arm64 ;;
+  x86_64|amd64) arch=x64 ;;
+  *) fail "Orca Server has no build for $(uname -m)." 3 ;;
+esac
+asset="orca-server-linux-$arch.tar.gz"
+
+fetch() {
+  curl --connect-timeout 15 --retry 3 --retry-delay 2 -fsSL "$@"
+}
+
+if [ "$requested" = latest ]; then
+  # Both downloads must come from one release, so resolve the tag first;
+  # /latest/download/ could change between the archive and its checksum.
+  resolved=$(curl --connect-timeout 15 --max-time 60 --retry 3 -fsSLI -o /dev/null -w '%{url_effective}' "$releases/latest") ||
+    fail 'could not reach the Orca releases page. Check the internet connection.'
+  tag=${resolved##*/}
+else
+  tag=$requested
+fi
+printf '%s\n' "$tag" | grep -Eq '^v[0-9][0-9A-Za-z.+-]{0,63}$' || fail "unexpected Orca release name: $tag"
+
+launcher_for() {
+  printf '#!/bin/sh\n%s\nexec %s/%s/bin/orca-ide "$@"\n' "$launcher_mark" "$root" "$1"
+}
+
+write_launchers() {
+  mkdir -p "$bin_dir"
+  for name in orca-ide orca; do
+    target="$bin_dir/$name"
+    # Never replace a command someone else put here.
+    if [ -e "$target" ] && ! grep -qx "$launcher_mark" "$target" 2>/dev/null; then continue; fi
+    launcher_for "$1" > "$target.tmp"
+    chmod 755 "$target.tmp"
+    mv -f "$target.tmp" "$target"
+  done
+}
+
+current=$(cat "$root/current" 2>/dev/null || true)
+if [ "$force" != true ] && [ "$current" = "$tag" ] && [ -x "$root/$tag/bin/orca-ide" ]; then
+  write_launchers "$tag"
+  printf 'Orca Server %s is already installed.\n' "$tag"
+  exit 0
+fi
+
+mkdir -p "$root"
+# 70 MB to download and about 180 MB unpacked, beside the build in use.
+free_kb=$(df -Pk "$root" 2>/dev/null | awk 'NR == 2 { print $4 }')
+case "$free_kb" in
+  ''|*[!0-9]*) ;;
+  *) [ "$free_kb" -ge 409600 ] || fail "not enough free storage: Orca Server needs about 400 MB, $((free_kb / 1024)) MB are free." 4 ;;
+esac
+
+download="$root/.download"
+stage="$root/.stage"
+rm -rf "$download" "$stage"
+mkdir -p "$download" "$stage"
+trap 'rm -rf "$download" "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+
+printf 'Downloading Orca Server %s (%s)…\n' "$tag" "$arch"
+fetch "$releases/download/$tag/$sums_name" -o "$download/$sums_name" ||
+  fail "release $tag has no $sums_name. It may still be publishing; try again later."
+fetch "$releases/download/$tag/$asset" -o "$download/$asset" ||
+  fail "could not download $asset from release $tag."
+
+expected=$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$download/$sums_name")
+printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$' || fail "release $tag lists no SHA-256 for $asset."
+actual=$(sha256sum "$download/$asset" | cut -d ' ' -f 1)
+[ "$actual" = "$expected" ] || fail "checksum mismatch for $asset: expected $expected, got $actual. Nothing was installed."
+printf 'Checksum OK: %s  %s\n' "$actual" "$asset"
+
+printf 'Unpacking Orca Server…\n'
+# The archive holds one top-level directory today; unpack either layout.
+# One pass in 1 MiB blocks: under PRoot every read and write is a traced
+# system call, and a listing pass plus tar's 10 KiB default took five times
+# as long.
+unpacked="$download/unpacked"
+mkdir "$unpacked"
+tar -b 2048 -xzf "$download/$asset" -C "$unpacked" --no-same-owner
+rm -f "$download/$asset"
+set -- "$unpacked"/*
+rmdir "$stage"
+if [ "$#" -eq 1 ] && [ -d "$1" ]; then mv "$1" "$stage"; else mv "$unpacked" "$stage"; fi
+[ -f "$stage/bin/orca-ide" ] || fail 'the Orca Server archive has no bin/orca-ide; its layout changed. Nothing was installed.'
+chmod 755 "$stage/bin/orca-ide"
+# Runs the bundled Node.js once, so a build this phone cannot run stops here.
+version=$(HOME=/root "$stage/bin/orca-ide" --version 2>&1) ||
+  fail "the downloaded Orca Server does not start here: $version"
+
+# The build in use stays in place: a running server still loads files from it.
+# Reinstalling that same release (--force) swaps the directories by renaming
+# and deletes the old one after: deleting 180 MB first would leave the path
+# missing for seconds on a phone while that server may still read from it.
+previous=$current
+rm -rf "$root/.replaced"
+[ ! -d "$root/$tag" ] || mv "$root/$tag" "$root/.replaced"
+mv "$stage" "$root/$tag"
+rm -rf "$root/.replaced"
+printf '%s\n' "$tag" > "$root/current.tmp"
+mv -f "$root/current.tmp" "$root/current"
+write_launchers "$tag"
+for old in "$root"/v*; do
+  [ -d "$old" ] || continue
+  case "${old##*/}" in "$tag"|"$previous") ;; *) rm -rf "$old" ;; esac
+done
+
+printf 'Orca Server %s is installed (orca %s).\n' "$tag" "$version"
+if [ -n "$previous" ] && [ "$previous" != "$tag" ]; then
+  printf 'A running server keeps using %s until you stop and reopen it.\n' "$previous"
+fi

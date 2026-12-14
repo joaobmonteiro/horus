@@ -2,7 +2,7 @@
 export const MAX_DIAGNOSTIC_LOG_CHARS = 4096;
 export const EMPTY_DIAGNOSTICS = 'No diagnostic output was captured.';
 export const OMITTED_DIAGNOSTICS = 'Installer output was omitted because it contained no recognized safe diagnostic message.';
-export const PROVISIONING_STAGES = ['start', 'apk', 'apk_failed', 'base_ready', 'github', 'github_failed', 'claude', 'claude_failed', 'codex', 'codex_failed', 'opencode', 'opencode_failed', 'normalize', 'normalize_failed', 'verify', 'verify_failed', 'ready'] as const;
+export const PROVISIONING_STAGES = ['start', 'apk', 'apk_failed', 'base_ready', 'github', 'github_failed', 'claude', 'claude_failed', 'codex', 'codex_failed', 'opencode', 'opencode_failed', 'orca', 'orca_failed', 'normalize', 'normalize_failed', 'verify', 'verify_failed', 'ready'] as const;
 export const PROVISIONING_OUTCOMES = ['failed', 'timed_out', 'cancelled', 'spawn_failed', 'not_started', 'incomplete'] as const;
 export type ProvisioningDiagnostics = Readonly<{
   outcome: typeof PROVISIONING_OUTCOMES[number];
@@ -79,6 +79,10 @@ const RULES: ReadonlyArray<readonly [string, string]> = [
   [
     "^(E:|ERROR:|npm (error|ERR!)|dpkg: error|apk: error)",
     "The package manager reported an installation error."
+  ],
+  [
+    "Orca Server needs Debian",
+    "Orca Server needs Debian (glibc). Add a Debian user in Settings."
   ]
 ];
 const rules = RULES.map(([pattern, summary]) => [new RegExp(pattern, 'i'), summary] as const);

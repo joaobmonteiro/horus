@@ -198,4 +198,54 @@ describe('MetroHomeScreen', () => {
       await Promise.resolve();
     });
   });
+
+  describe('Orca Server tile', () => {
+    async function renderHome(user?: Readonly<{distro: 'alpine' | 'debian'; username: string; avatar: 'falcon'}>) {
+      const targets: MetroLaunchTarget[] = [];
+      let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
+      await ReactTestRenderer.act(async () => {
+        renderer = ReactTestRenderer.create(
+          <MetroHomeScreen onOpen={target => targets.push(target)} onOpenGithubLogin={() => undefined} user={user} />,
+        );
+        await Promise.resolve();
+      });
+      const tile = renderer!.root.findByProps({testID: 'metro-orca', accessibilityRole: 'button'});
+      const unmount = async () => ReactTestRenderer.act(async () => {
+        renderer?.unmount();
+        await Promise.resolve();
+      });
+      return {renderer: renderer!, targets, tile, unmount};
+    }
+
+    test('opens Orca Server for a Debian user, beside a distinct Bare terminal tile', async () => {
+      const {renderer, targets, tile, unmount} = await renderHome({distro: 'debian', username: 'nefer', avatar: 'falcon'});
+      expect(tile.props.accessibilityLabel).toBe('Orca Server, Remote server for Orca Desktop and Mobile');
+      expect(tile.props.accessibilityState).toEqual({disabled: false});
+      // The Bare terminal keeps its own id; the icon tiles do not collide.
+      expect(renderer.root.findByProps({testID: 'metro-harness-shell'}).props.accessibilityLabel).toBe('Bare terminal');
+      await ReactTestRenderer.act(async () => {
+        tile.props.onPress();
+      });
+      expect(targets).toEqual([{
+        title: 'Orca Server',
+        eyebrow: 'REMOTE SERVER',
+        command: buildZshScriptCommand('exec horus-orca serve'),
+        toolchain: 'orca',
+      }]);
+      await unmount();
+    });
+
+    test.each([
+      ['an Alpine user', {distro: 'alpine' as const, username: 'horus', avatar: 'falcon' as const}],
+      ['no signed-in user', undefined],
+    ])('is shown but disabled for %s', async (_, user) => {
+      const {targets, tile, unmount} = await renderHome(user);
+      expect(tile.props.accessibilityLabel).toBe('Orca Server, Needs a Debian user');
+      expect(tile.props.accessibilityState).toEqual({disabled: true});
+      expect(tile.props.disabled).toBe(true);
+      expect(tile.props.onPress).toBeUndefined();
+      expect(targets).toHaveLength(0);
+      await unmount();
+    });
+  });
 });

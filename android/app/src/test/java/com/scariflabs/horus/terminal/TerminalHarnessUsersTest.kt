@@ -25,6 +25,8 @@ class TerminalHarnessUsersTest {
   @Test
   fun `shell targets keep the profile identity and profile usernames cannot collide`() {
     assertNull(TerminalHarnessUsers.forTarget(TerminalRuntimeContract.TOOLCHAIN_TARGET_SHELL, "profile"))
+    // Orca Server runs as the profile user, like the shell, with its sudo and agent homes.
+    assertNull(TerminalHarnessUsers.forTarget(TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA, "profile"))
 
     val user = requireNotNull(
       TerminalHarnessUsers.forTarget(TerminalRuntimeContract.TOOLCHAIN_TARGET_CODEX, "harness_codex"),

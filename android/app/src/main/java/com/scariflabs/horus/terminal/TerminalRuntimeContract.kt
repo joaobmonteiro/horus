@@ -34,6 +34,12 @@ object TerminalRuntimeContract {
   const val TOOLCHAIN_TARGET_CLAUDE = "claude"
   const val TOOLCHAIN_TARGET_CODEX = "codex"
   const val TOOLCHAIN_TARGET_OPENCODE = "opencode"
+  /**
+   * Orca Server (`orca-ide serve`) in the Debian guest. Not a harness: it
+   * runs as the profile user, like the shell, with sudo and the app's
+   * harness homes.
+   */
+  const val TOOLCHAIN_TARGET_ORCA = "orca"
 
   private val TOOLCHAIN_TARGETS = setOf(
     TOOLCHAIN_TARGET_SHELL,
@@ -41,6 +47,7 @@ object TerminalRuntimeContract {
     TOOLCHAIN_TARGET_CLAUDE,
     TOOLCHAIN_TARGET_CODEX,
     TOOLCHAIN_TARGET_OPENCODE,
+    TOOLCHAIN_TARGET_ORCA,
   )
 
   fun isValidRuntimeState(state: String?): Boolean = RUNTIME_STATES.contains(state)

@@ -1,0 +1,231 @@
+#!/bin/sh
+# Horus: runs Orca Server (https://github.com/stablyai/orca) on this phone.
+#
+#   horus-orca [serve]          start the server (what the Orca Server tile runs)
+#   horus-orca pair [--mobile]  print a pairing link for another Orca or a phone
+#   horus-orca update [vX.Y.Z]  install the latest (or a named) Orca release
+#   horus-orca <anything else>  passed to orca-ide, e.g. `horus-orca status`
+#
+# Settings, one KEY=value a line, in ~/.config/horus/orca.env:
+#   ORCA_EXPOSE=tailscale|lan|local   who can reach the server (see below)
+#   ORCA_PORT=6768
+#   ORCA_BIND=<ip>  ORCA_PAIRING_ADDRESS=<host>   override the choice outright
+#   ORCA_SERVE_ARGS="--supervise"     extra arguments for `orca-ide serve`
+#
+# Who can reach it. The server always refuses public addresses and every
+# client has to pair first.
+#   tailscale  only devices in your tailnet (the default when Tailscale is on)
+#   local      only this phone, or a computer over `adb forward` (the default
+#              without Tailscale)
+#   lan        every device on the same Wi-Fi; never chosen for you
+set -eu
+
+orca=/usr/local/bin/orca-ide
+shim=/usr/local/lib/horus/horus-net-shim.cjs
+installer=/usr/local/lib/horus/orca-install
+agent_homes=/usr/local/lib/horus/agent-homes
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/horus"
+state_dir="${XDG_CACHE_HOME:-$HOME/.cache}/horus"
+
+say() { printf '%s\n' "$*"; }
+fail() {
+  printf 'horus-orca: %s\n' "$1" >&2
+  exit "${2:-1}"
+}
+
+command=${1:-serve}
+[ "$#" -eq 0 ] || shift
+
+if [ "$command" = update ]; then
+  command -v sudo >/dev/null 2>&1 || fail 'sudo is not available in this session. Open a Bare terminal in Horus and run it there.'
+  exec sudo "$installer" "$@"
+fi
+if [ "$command" = help ] || [ "$command" = --help ] || [ "$command" = -h ]; then
+  sed -n '2,/^set -eu$/p' "$0" | sed '$d; s/^# \{0,1\}//'
+  exit 0
+fi
+
+[ -x "$orca" ] || fail 'Orca Server is not installed yet. Open the Orca Server tile in Horus once.' 127
+
+mkdir -p "$config_dir" "$state_dir"
+
+# Android's own list of this phone's addresses. The app passes it to the
+# Orca Server session; other sessions reuse what that one saved. A server
+# started without it never reuses saved addresses: the phone may have left
+# that Wi-Fi or tailnet since, so it stays on this phone instead.
+net_state="$state_dir/orca-net.env"
+from_app=${HORUS_NET_INTERFACES:+yes}
+if [ -n "${HORUS_NET_INTERFACES:-}" ]; then
+  previous_umask=$(umask)
+  umask 077
+  {
+    printf 'HORUS_NET_INTERFACES=%s\n' "$HORUS_NET_INTERFACES"
+    printf 'HORUS_TAILSCALE_ADDRESS=%s\n' "${HORUS_TAILSCALE_ADDRESS:-}"
+    printf 'HORUS_LAN_ADDRESS=%s\n' "${HORUS_LAN_ADDRESS:-}"
+  } > "$net_state.tmp"
+  mv -f "$net_state.tmp" "$net_state"
+  umask "$previous_umask"
+elif [ "$command" != serve ] && [ -r "$net_state" ]; then
+  while IFS='=' read -r key value; do
+    case "$key" in
+      HORUS_NET_INTERFACES) HORUS_NET_INTERFACES=$value ;;
+      HORUS_TAILSCALE_ADDRESS) HORUS_TAILSCALE_ADDRESS=$value ;;
+      HORUS_LAN_ADDRESS) HORUS_LAN_ADDRESS=$value ;;
+    esac
+  done < "$net_state"
+fi
+export HORUS_NET_INTERFACES="${HORUS_NET_INTERFACES:-[]}"
+if [ -r "$shim" ]; then
+  case " ${NODE_OPTIONS:-} " in
+    *" --require=$shim "*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require=$shim" ;;
+  esac
+fi
+
+# Settings are read as plain KEY=value lines, never run as a script.
+ORCA_EXPOSE='' ORCA_PORT='' ORCA_BIND='' ORCA_PAIRING_ADDRESS='' ORCA_SERVE_ARGS=''
+cr=$(printf '\r')
+if [ -r "$config_dir/orca.env" ]; then
+  # `|| [ -n "$key" ]` keeps a last line that has no newline.
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    # Files saved on Windows or some phone editors end lines in CR.
+    value=${value%"$cr"}; value=${value%\"}; value=${value#\"}
+    case "$key" in
+      ORCA_EXPOSE) ORCA_EXPOSE=$value ;;
+      ORCA_PORT) ORCA_PORT=$value ;;
+      ORCA_BIND) ORCA_BIND=$value ;;
+      ORCA_PAIRING_ADDRESS) ORCA_PAIRING_ADDRESS=$value ;;
+      ORCA_SERVE_ARGS) ORCA_SERVE_ARGS=$value ;;
+      ''|'#'*|"$cr") ;;
+      *) printf 'horus-orca: ignoring unknown setting %s in %s\n' "$key" "$config_dir/orca.env" >&2 ;;
+    esac
+  done < "$config_dir/orca.env"
+fi
+
+address_state="$state_dir/orca-address"
+
+if [ "$command" = pair ]; then
+  # Hand out the address the running server was started on, unless told
+  # otherwise. Only making an offer takes --address: `pair devices` and
+  # `pair revoke <id>` refuse it.
+  case "${1:-}" in
+    ''|-*) ;;
+    *) exec "$orca" pair "$@" ;;
+  esac
+  case " $* " in
+    *" --address "*|*" --address="*|*" --relay "*) exec "$orca" pair "$@" ;;
+  esac
+  saved=$(cat "$address_state" 2>/dev/null || true)
+  [ -n "$saved" ] || exec "$orca" pair "$@"
+  # Without an address Orca offers a Wi-Fi address, which a server on
+  # loopback never answers; 127.0.0.1 works on this phone and over adb.
+  case "$saved" in
+    127.*|localhost|::1)
+      printf 'This server listens on this phone only. From a computer over USB, run first: adb forward tcp:%s tcp:%s\n' \
+        "${ORCA_PORT:-6768}" "${ORCA_PORT:-6768}" >&2 ;;
+  esac
+  exec "$orca" pair --address "$saved" "$@"
+fi
+
+if [ "$command" != serve ]; then
+  exec "$orca" "$command" "$@"
+fi
+
+port=${ORCA_PORT:-6768}
+case "$port" in
+  ''|*[!0-9]*) fail "ORCA_PORT must be a number, not '$port'." 2 ;;
+esac
+if [ "${#port}" -gt 5 ] || [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
+  fail "ORCA_PORT must be between 1024 and 65535, not $port." 2
+fi
+
+tailscale=${HORUS_TAILSCALE_ADDRESS:-}
+lan=${HORUS_LAN_ADDRESS:-}
+expose=${ORCA_EXPOSE:-}
+if [ -z "$expose" ]; then
+  if [ -n "$tailscale" ]; then expose=tailscale; else expose=local; fi
+fi
+case "$expose" in
+  tailscale)
+    [ -n "$tailscale" ] || fail 'ORCA_EXPOSE=tailscale, but Horus did not report a Tailscale address. Connect Tailscale, then reopen the Orca Server tile.' 2
+    # Bound to the tailnet address itself, so nothing listens on Wi-Fi.
+    bind=$tailscale; pairing=$tailscale; reach="your tailnet (Tailscale) at $tailscale" ;;
+  lan)
+    [ -n "$lan" ] || fail 'ORCA_EXPOSE=lan, but Horus did not report a Wi-Fi address. Connect to Wi-Fi, then reopen the Orca Server tile.' 2
+    # The Wi-Fi address, not 0.0.0.0: that would also listen on mobile
+    # data, whose carrier addresses (100.64/10) Orca accepts as Tailscale.
+    bind=$lan; pairing=$lan; reach="every device on this Wi-Fi at $lan" ;;
+  local)
+    bind=127.0.0.1; pairing=127.0.0.1; reach='this phone only' ;;
+  *) fail "ORCA_EXPOSE must be tailscale, lan or local, not '$expose'." 2 ;;
+esac
+bind=${ORCA_BIND:-$bind}
+pairing=${ORCA_PAIRING_ADDRESS:-$pairing}
+printf '%s\n' "$pairing" > "$address_state"
+
+# The app's agents live in their own homes, with their own logins. The
+# claude, codex and opencode commands already run there; these links let
+# Orca find the same settings and history under this user's home. Only a
+# missing path is linked, so nothing of yours is replaced.
+#
+# Orca's status hooks, written into those settings, run
+# "$HOME/.orca/agent-hooks/…", and those commands switch HOME to the
+# agent's home; so its .orca/agent-hooks leads back to the one here.
+link_agent_state() {
+  agent_home=$(sed -n "s#^$1=##p" "$agent_homes" 2>/dev/null) || return 0
+  [ -n "$agent_home" ] && [ -d "$agent_home" ] || return 0
+  shift
+  for relative in "$@"; do
+    [ -e "$agent_home/$relative" ] || continue
+    [ -e "$HOME/$relative" ] || [ -L "$HOME/$relative" ] && continue
+    mkdir -p "$(dirname "$HOME/$relative")"
+    ln -s "$agent_home/$relative" "$HOME/$relative" 2>/dev/null || true
+  done
+  hooks="$agent_home/.orca/agent-hooks"
+  [ -e "$hooks" ] || [ -L "$hooks" ] && return 0
+  if mkdir -p "$agent_home/.orca" 2>/dev/null; then
+    ln -s "$HOME/.orca/agent-hooks" "$hooks" 2>/dev/null || true
+  fi
+}
+link_agent_state claude .claude .claude.json
+link_agent_state codex .codex
+link_agent_state opencode .config/opencode .local/share/opencode
+
+version=$(cat /opt/horus/orca-server/current 2>/dev/null || true)
+say "Orca Server ${version:-} on Horus"
+say "  Reachable from: $reach (port $port)"
+if [ "$expose" = local ] && [ -z "${ORCA_BIND:-}" ]; then
+  if [ -n "$from_app" ]; then
+    say '  Tailscale is not connected, so only this phone can reach the server.'
+  else
+    say '  Started outside the Orca Server tile, so only this phone can reach the server.'
+  fi
+  say '  For remote access: install Tailscale on Android, connect it, and reopen the Orca Server tile.'
+  say "  Over USB instead: adb forward tcp:$port tcp:$port, then add the server as 127.0.0.1."
+fi
+say '  Orca Desktop: Settings → Remote Orca Servers → Add Server, paste the pairing URL below.'
+say '  Orca Mobile:  open a Bare terminal and run: horus-orca pair --mobile'
+say '  Treat pairing links like passwords. Ctrl+C stops the server.'
+say '  Starting takes a minute or two on a phone.'
+say ''
+
+# Android can kill this app at any moment, and by the next start the
+# process ID in orcad's lock may belong to another app. orcad cannot look
+# at another app's processes, so it would refuse to start (exit 78) until
+# that process ends. Every process of this app, a running Orca Server
+# included, is one Android user, so a holder this shell may not even
+# signal cannot be ours, and its lock is stale. Any other holder is left
+# for orcad to judge.
+lock="${ORCA_USER_DATA_PATH:-$HOME/.config/orca}/orcad.lock"
+holder=$(sed -n 's/^{ *"pid": *\([0-9][0-9]*\),.*/\1/p' "$lock" 2>/dev/null || true)
+if [ -n "$holder" ]; then
+  case "$(LC_ALL=C kill -0 "$holder" 2>&1)" in
+    *'not permitted'*) mv -f "$lock" "$lock.stale" ;;
+  esac
+fi
+
+# Unquoted on purpose: ORCA_SERVE_ARGS lists extra arguments, split on
+# spaces but never expanded as file patterns.
+set -f
+# shellcheck disable=SC2086
+exec "$orca" serve --port "$port" --bind "$bind" --pairing-address "$pairing" --refuse-public $ORCA_SERVE_ARGS "$@"

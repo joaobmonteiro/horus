@@ -223,7 +223,9 @@ class TerminalRuntimeModule(
         // Shell output always feeds the native parser, but only an interactive
         // shell binds a native canvas. One-off shell commands never bind one,
         // so their output keeps flowing to the JS completion-marker scan.
-        val nativeOutput = harness || target == TerminalRuntimeContract.TOOLCHAIN_TARGET_SHELL
+        // Orca Server is shell-like: native once its canvas draws, not a harness.
+        val nativeOutput = harness || target == TerminalRuntimeContract.TOOLCHAIN_TARGET_SHELL ||
+          target == TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA
         val nativeReadyBefore = nativeOutput && isNativeSessionReady(sessionId)
         if (nativeOutput) {
           val rows = event.getInt(TerminalSessionServiceProtocol.KEY_ROWS, DEFAULT_SESSION_ROWS)

@@ -1,4 +1,4 @@
-import {classifyInstallFailure, cleanInstallLog, installFailureCopy} from '../src/terminal/installFailure';
+import {classifyInstallFailure, cleanInstallLog, installFailureCopy, installFailureDetails} from '../src/terminal/installFailure';
 
 describe('installFailure', () => {
   test('trusts Android about being offline, then reads the log', () => {
@@ -21,6 +21,31 @@ describe('installFailure', () => {
     // A package name is not a TLS failure.
     expect(classifyInstallFailure('(3/40) Installing ca-certificates (20250911-r0)\nERROR: tzdata-2025b-r0: BAD signature', 'apk_failed', true)).toBe('packages');
     expect(classifyInstallFailure('Writing package files to the phone\'s storage failed.', 'apk_failed', undefined)).toBe('packages');
+  });
+
+  test('reads Orca Server refusing an Alpine user as needing Debian, whatever else the log says', () => {
+    const log = 'HORUS_INSTALL_STAGE=orca\norca-install: Orca Server needs Debian (glibc); this Linux is Alpine (musl). Add a Debian user in Horus Settings.\nHORUS_INSTALL_STAGE=orca_failed\n';
+    expect(classifyInstallFailure(log, 'orca_failed', true)).toBe('needs_debian');
+    expect(classifyInstallFailure(log, 'orca_failed', false)).toBe('needs_debian');
+    expect(classifyInstallFailure('curl: (6) Could not resolve host: github.com', 'orca_failed', true)).toBe('network');
+    expect(classifyInstallFailure('', 'orca_failed', true)).toBe('unknown');
+  });
+
+  test('explains Orca Server failures in its own name', () => {
+    expect(installFailureCopy({kind: 'needs_debian'}, 'orca')).toEqual({
+      title: 'Couldn’t install Orca Server',
+      reason: 'Orca Server needs a Debian user; this user’s Linux is Alpine.',
+      advice: 'Orca Server only runs on Debian. Add a Debian user from your user card on Home, sign in as that user, then open Orca Server again.',
+    });
+    expect(installFailureCopy({kind: 'network'}, 'orca')).toEqual(expect.objectContaining({title: 'Couldn’t install Orca Server', reason: 'The download didn’t get through.'}));
+    expect(installFailureCopy({kind: 'unknown'}, 'orca').title).toBe('Couldn’t install Orca Server');
+  });
+
+  test('keeps the Orca Server error code and stages in the diagnostics', () => {
+    const details = installFailureDetails({kind: 'unknown', errorCode: 'toolchain_orca_install_failed', stage: 'orca_failed'});
+    expect(details).toContain('Error: toolchain_orca_install_failed');
+    expect(details).toContain('Stage: orca_failed');
+    expect(installFailureDetails({kind: 'unknown', stage: 'orca'})).toContain('Stage: orca');
   });
 
   test('cleans escapes, markers, redraws, and repeated progress from the log', () => {

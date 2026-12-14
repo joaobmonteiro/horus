@@ -102,15 +102,19 @@ class ProotSessionLauncher(
     guestHomeDir: File,
     target: String,
     term: String = DEFAULT_TERM,
-  ): LaunchSpec = buildLaunchSpec(
-    rootfsDir = rootfsDir,
-    guestHomeDir = guestHomeDir,
-    workspaceDir = null,
-    guestUsername = GUEST_ROOT_USER,
-    term = term,
-    command = listOf(GUEST_SHELL, "-c", TOOLCHAIN_PROVISION_SCRIPT),
-    toolchainTarget = target,
-  )
+  ): LaunchSpec {
+    require(TerminalRuntimeContract.isValidToolchainTarget(target)) { "toolchain target is invalid" }
+    if (target == TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA) installOrcaFiles(rootfsDir)
+    return buildLaunchSpec(
+      rootfsDir = rootfsDir,
+      guestHomeDir = guestHomeDir,
+      workspaceDir = null,
+      guestUsername = GUEST_ROOT_USER,
+      term = term,
+      command = listOf(GUEST_SHELL, "-c", TOOLCHAIN_PROVISION_SCRIPT),
+      toolchainTarget = target,
+    )
+  }
 
   /**
    * Runs the idempotent target installer in the visible PTY, then hands the
@@ -136,8 +140,15 @@ class ProotSessionLauncher(
     rootHelper: Boolean = false,
     /** The app's harness homes, mounted for the profile user's own sessions. */
     harnessHomes: List<HarnessHome> = emptyList(),
+    /**
+     * `KEY=value` entries added to the session's environment, such as the
+     * phone's network addresses for Orca Server. They never replace a
+     * variable the launcher sets itself.
+     */
+    extraEnvironment: List<String> = emptyList(),
   ): LaunchSpec {
     require(TerminalRuntimeContract.isValidToolchainTarget(target)) { "toolchain target is invalid" }
+    require(extraEnvironment.all { EXTRA_ENVIRONMENT_PATTERN.matches(it) }) { "extra environment is invalid" }
     val command = sessionCommand ?: "exec zsh -l"
     require(command.isNotEmpty() && command.length <= MAX_SESSION_COMMAND_LENGTH) {
       "session command is invalid"
@@ -149,6 +160,8 @@ class ProotSessionLauncher(
     }
     val sessionWorkingDirectory = if (workspaceDir == null) guestHomePath else "/workspace"
     if (rootHelper) installRootHelper(rootfsDir)
+    // The profile user's own terminals get `horus-orca` too, for `horus-orca pair`.
+    if (rootHelper || target == TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA) installOrcaFiles(rootfsDir)
     requireHarnessHomes(harnessHomes, guestUsername)
     if (harnessHomes.isNotEmpty()) installAgentHomes(rootfsDir, harnessHomes)
     val launch = buildLaunchSpec(
@@ -181,7 +194,12 @@ class ProotSessionLauncher(
       if (rootHelper) add("HORUS_ROOT_HELPER=1")
       if (!provision) add("HORUS_SKIP_TOOLCHAIN_PROVISION=1")
     }
-    return launch.copy(environment = environment)
+    val launcherKeys = environment.map { it.substringBefore('=') }.toSet()
+    val extraKeys = extraEnvironment.map { it.substringBefore('=') }
+    require(extraKeys.none { it in launcherKeys } && extraKeys.distinct().size == extraKeys.size) {
+      "extra environment overrides a launcher variable"
+    }
+    return launch.copy(environment = environment + extraEnvironment)
   }
 
   /**
@@ -209,6 +227,7 @@ class ProotSessionLauncher(
     require(port in 1025..65535) { "remote access port is invalid" }
     requireHarnessHomes(harnessHomes, guestUsername)
     installRootHelper(rootfsDir)
+    installOrcaFiles(rootfsDir)
     installAgentHomes(rootfsDir, harnessHomes)
     return buildLaunchSpec(
       rootfsDir = rootfsDir,
@@ -444,12 +463,24 @@ class ProotSessionLauncher(
   /** Writes `sudo` and its root helper into the rootfs. */
   private fun installRootHelper(rootfsDir: File) {
     ROOT_HELPER_FILES.forEach { (resource, guestPath) ->
-      val content = requireNotNull(ProotSessionLauncher::class.java.getResourceAsStream("/com/scariflabs/horus/terminal/guest/$resource")) {
-        "missing guest resource $resource"
-      }.use { it.readBytes() }
-      writeGuestFile(rootfsDir, guestPath, content, executable = true)
+      writeGuestFile(rootfsDir, guestPath, guestResource(resource), executable = true)
     }
   }
+
+  /**
+   * Writes Orca Server's installer, its `horus-orca` launcher, and the
+   * Node.js preload that reports the phone's addresses into the rootfs.
+   */
+  private fun installOrcaFiles(rootfsDir: File) {
+    ORCA_FILES.forEach { file ->
+      writeGuestFile(rootfsDir, file.guestPath, guestResource(file.resource), executable = file.executable)
+    }
+  }
+
+  private fun guestResource(resource: String): ByteArray =
+    requireNotNull(ProotSessionLauncher::class.java.getResourceAsStream("/com/scariflabs/horus/terminal/guest/$resource")) {
+      "missing guest resource $resource"
+    }.use { it.readBytes() }
 
   /**
    * Lists where the app's harness homes are mounted, for the `codex`,
@@ -1161,6 +1192,9 @@ class ProotSessionLauncher(
         .any { it.isFile && it.canExecute() }
       return rootfsGh && readyMarker.isFile
     }
+    if (target == TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA) {
+      return readyMarker.isFile && hasOrcaServer(rootfsDir)
+    }
     if (target == TerminalRuntimeContract.TOOLCHAIN_TARGET_CLAUDE) {
       // The native installer creates an absolute /root symlink. Provisioning
       // rewrites it to a HOME-relative wrapper because interactive sessions
@@ -1197,6 +1231,23 @@ class ProotSessionLauncher(
           hasOpenCodePayload(guestHomeDir)
       else -> false
     }
+  }
+
+  /**
+   * orca-install's launcher, and the build `current` names. The guest owns
+   * these paths, so a symlinked launcher or pointer file is never trusted.
+   */
+  private fun hasOrcaServer(rootfsDir: File): Boolean {
+    val nofollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+    val launcher = File(rootfsDir, GUEST_ORCA_IDE_PATH.trimStart('/'))
+    if (!Files.isRegularFile(launcher.toPath(), nofollow) || !launcher.canExecute()) return false
+    val serverRoot = File(rootfsDir, GUEST_ORCA_SERVER_ROOT.trimStart('/'))
+    val current = File(serverRoot, "current")
+    if (!Files.isRegularFile(current.toPath(), nofollow) || current.length() !in 1..MAX_ORCA_TAG_FILE_BYTES) return false
+    val tag = runCatching { current.readText(Charsets.US_ASCII).trim() }.getOrNull() ?: return false
+    if (!ORCA_TAG_PATTERN.matches(tag)) return false
+    val build = File(serverRoot, tag)
+    return Files.isDirectory(build.toPath(), nofollow) && File(build, "bin/orca-ide").isFile
   }
 
   /**
@@ -1242,6 +1293,21 @@ class ProotSessionLauncher(
       TerminalRuntimeContract.TOOLCHAIN_TARGET_OPENCODE,
     )
     private val ROOT_HELPER_FILES = listOf("sudo" to GUEST_SUDO_PATH, "sudo-helper" to GUEST_ROOT_HELPER_PATH)
+    const val GUEST_ORCA_INSTALLER_PATH = "/usr/local/lib/horus/orca-install"
+    const val GUEST_HORUS_ORCA_PATH = "/usr/local/bin/horus-orca"
+    const val GUEST_NET_SHIM_PATH = "/usr/local/lib/horus/horus-net-shim.cjs"
+    const val GUEST_ORCA_IDE_PATH = "/usr/local/bin/orca-ide"
+    const val GUEST_ORCA_SERVER_ROOT = "/opt/horus/orca-server"
+    private class GuestFile(val resource: String, val guestPath: String, val executable: Boolean)
+    private val ORCA_FILES = listOf(
+      GuestFile("orca-install", GUEST_ORCA_INSTALLER_PATH, executable = true),
+      GuestFile("horus-orca", GUEST_HORUS_ORCA_PATH, executable = true),
+      GuestFile("horus-net-shim.cjs", GUEST_NET_SHIM_PATH, executable = false),
+    )
+    /** orca-install's own check on release names. */
+    private val ORCA_TAG_PATTERN = Regex("^v[0-9][0-9A-Za-z.+-]{0,63}$")
+    private const val MAX_ORCA_TAG_FILE_BYTES = 128L
+    private val EXTRA_ENVIRONMENT_PATTERN = Regex("^[A-Z][A-Z0-9_]{0,63}=[^\\u0000\\n\\r]{0,8192}$")
     const val HOST_PROC = "/proc"
     const val HOST_DEV = "/dev"
     const val GUEST_PROC = "/proc"
@@ -1464,6 +1530,8 @@ ${PACKAGE_LOCK_SCRIPT.prependIndent("      ")}
         # npm itself comes from npm's own release; see install_upstream_npm.
         pkgs_node="bash ca-certificates git openssh-client nodejs zsh"
         pkgs_procps="procps"
+        # Orca Server is glibc-only, so it has no Alpine package list.
+        pkgs_orca="${'$'}pkgs_shell bash procps"
         # Rewritten every time so an older Horus's settings are replaced. The
         # lock timeout covers apt runs Horus does not queue, like `sudo apt`.
         mkdir -p /etc/apt/apt.conf.d /etc/dpkg/dpkg.cfg.d
@@ -1719,13 +1787,128 @@ ${PACKAGE_LOCK_SCRIPT.prependIndent("      ")}
         fi
       )
     """.trimIndent()
+    /**
+     * The `claude`, `codex`, and `opencode` commands for sessions outside the
+     * app's own harness tiles (SSH logins, Orca Server): stubs in
+     * /usr/local/bin that run the app's install in its harness home, or
+     * install one on first use. Idempotent; runs as root.
+     */
+    internal val AGENT_STUBS_SCRIPT = """
+      # The agents install on first use, like the app's tiles do. Stubs in
+      # /usr/local/bin install the real launcher into ~/.local/bin, which
+      # comes first on PATH, then hand over to it.
+      agent_installer=/usr/local/lib/horus/install-agent
+      mkdir -p /usr/local/lib/horus
+      cat > "${'$'}agent_installer.tmp" <<'HORUS_INSTALLER'
+      #!/bin/sh
+      set -u
+      tool="${'$'}1"
+      shift
+      launcher="${'$'}HOME/.local/bin/${'$'}tool"
+      cache="${'$'}HOME/.cache/horus"
+      case "${'$'}tool" in
+        claude) name="Claude Code" ;;
+        codex) name="Codex" ;;
+        opencode) name="OpenCode" ;;
+        *) printf 'horus: unknown agent %s\n' "${'$'}tool" >&2; exit 2 ;;
+      esac
+      # Prefer the app's own install, run in its harness home, so SSH shares
+      # the app's login, settings, and trusted folders.
+      app_home=${'$'}(sed -n "s#^${'$'}tool=##p" $GUEST_AGENT_HOMES_PATH 2>/dev/null)
+      if [ -n "${'$'}app_home" ] && [ -x "${'$'}app_home/.local/bin/${'$'}tool" ]; then
+        export HOME="${'$'}app_home" XDG_CONFIG_HOME="${'$'}app_home/.config" XDG_DATA_HOME="${'$'}app_home/.local/share" XDG_CACHE_HOME="${'$'}app_home/.cache"
+        export PATH="${'$'}app_home/.local/bin:${'$'}PATH"
+        if [ "${'$'}tool" = codex ]; then export NPM_CONFIG_PREFIX="${'$'}app_home/.local" npm_config_prefix="${'$'}app_home/.local"; fi
+        exec "${'$'}app_home/.local/bin/${'$'}tool" "${'$'}@"
+      fi
+      # On Debian the user cannot run apt; Horus's app tiles install the
+      # system packages as root, and these need only what is already there.
+${PACKAGE_LOCK_SCRIPT.prependIndent("      ")}
+      system_packages() {
+        if command -v apk >/dev/null 2>&1; then
+          pkg_lock_take
+          if apk add --no-cache --no-progress "${'$'}@" 7>&-; then package_status=0; else package_status=${'$'}?; fi
+          pkg_lock_release
+          return "${'$'}package_status"
+        else
+          true
+        fi
+      }
+      install_claude() {
+        system_packages bash curl ca-certificates git libgcc libstdc++ &&
+          curl --connect-timeout 15 --max-time 300 -fsSL https://claude.ai/install.sh -o "${'$'}cache/claude-install.sh" &&
+          { [ "${'$'}(head -c 2 "${'$'}cache/claude-install.sh")" = '#!' ] || { printf '%s\n' "$CLAUDE_INSTALLER_NOT_SCRIPT" >&2; false; }; } &&
+          bash "${'$'}cache/claude-install.sh"
+      }
+      # Debian's Node.js comes from the app tile's root provisioning. Say so
+      # rather than blaming the connection.
+      node_packages() {
+        if test -x /usr/bin/node && command -v npm >/dev/null 2>&1; then return 0; fi
+        system_packages bash ca-certificates git nodejs npm libgcc libstdc++ || return 1
+        if test -x /usr/bin/node && command -v npm >/dev/null 2>&1; then return 0; fi
+        printf '%s needs Node.js, which an SSH login cannot install here. Open %s once in the Horus app, then try again.\n' "${'$'}name" "${'$'}name" >&2
+        exit 1
+      }
+      install_npm_agent() {
+        node_packages &&
+          npm install --global --force --prefix "${'$'}HOME/.local" --no-package-lock --no-audit --no-fund --no-progress --loglevel=error "${'$'}1"
+      }
+      # npm's bin links lose their execute bit under PRoot; launch the entry
+      # points through small scripts instead, as the app does.
+      write_launcher() {
+        rm -f "${'$'}launcher" &&
+          printf '#!/bin/sh\nexec %s "%s" "$@"\n' "${'$'}1" "${'$'}2" > "${'$'}launcher" &&
+          chmod 755 "${'$'}launcher"
+      }
+${CODEX_INSTALL_SCRIPT.prependIndent("      ")}
+      install_codex() {
+        node_packages && install_codex_package && write_launcher /usr/bin/node '${'$'}HOME/.local/lib/node_modules/@openai/codex/bin/codex.js'
+      }
+      install_opencode() {
+        install_npm_agent opencode-ai || return 1
+        # The package may pick a native binary named opencode.exe (it does on Alpine).
+        entry="${'$'}HOME/.local/lib/node_modules/opencode-ai/bin/opencode"
+        [ -f "${'$'}entry" ] || entry="${'$'}entry.exe"
+        test -f "${'$'}entry" && chmod u+rx "${'$'}entry" && write_launcher '' "${'$'}entry"
+      }
+      agent_ready() {
+        test -x "${'$'}launcher" && { [ "${'$'}tool" != codex ] || codex_stamped; }
+      }
+      if ! agent_ready; then
+        mkdir -p "${'$'}HOME/.local/bin" "${'$'}cache"
+        # Two sessions typing the same command install it once.
+        exec 9>"${'$'}cache/${'$'}tool-launch.lock"
+        flock 9
+        if ! agent_ready; then
+          printf '%s is not installed yet. Installing it now (first run only, needs internet)...\n' "${'$'}name" >&2
+          if ! "install_${'$'}tool" >&2 || [ ! -x "${'$'}launcher" ]; then
+            printf 'Could not install %s. Check the internet connection and try again.\n' "${'$'}name" >&2
+            exit 127
+          fi
+          printf '%s is installed.\n' "${'$'}name" >&2
+        fi
+        exec 9>&-
+      fi
+      exec "${'$'}launcher" "${'$'}@"
+      HORUS_INSTALLER
+      chmod 755 "${'$'}agent_installer.tmp"
+      mv -f "${'$'}agent_installer.tmp" "${'$'}agent_installer"
+      for agent in claude codex opencode; do
+        stub="/usr/local/bin/${'$'}agent"
+        # Never replace a real install someone put here (npm -g does).
+        if [ -e "${'$'}stub" ] && ! grep -q '^# horus-agent-stub$' "${'$'}stub" 2>/dev/null; then continue; fi
+        printf '#!/bin/sh\n# horus-agent-stub\nexec %s %s "$@"\n' "${'$'}agent_installer" "${'$'}agent" > "${'$'}stub.tmp"
+        chmod 755 "${'$'}stub.tmp"
+        mv -f "${'$'}stub.tmp" "${'$'}stub"
+      done
+    """.trimIndent()
     private val TOOLCHAIN_PROVISION_SCRIPT = """
       set -eu
       export HOME=/root
       export PATH=/root/.local/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       target=${'$'}{HORUS_TOOLCHAIN_TARGET:-shell}
       case "${'$'}target" in
-        shell|github|claude|codex|opencode) ;;
+        shell|github|claude|codex|opencode|orca) ;;
         *) exit 20 ;;
       esac
       printf '%s\n' "HORUS_INSTALL_TARGET=${'$'}target"
@@ -1875,7 +2058,24 @@ ${PACKAGE_LOCK_SCRIPT.prependIndent("      ")}
         wait "${'$'}watch_pid" 2>/dev/null || true
         return "${'$'}download_status"
       }
+      # Size of the Orca Server archive orca-install is about to fetch, from a
+      # HEAD request. Prints nothing when GitHub does not say.
+      orca_download_kb() {
+        case "${'$'}(uname -m)" in
+          aarch64|arm64) orca_arch=arm64 ;;
+          x86_64|amd64) orca_arch=x64 ;;
+          *) return 0 ;;
+        esac
+        curl --connect-timeout 15 --max-time 30 -fsSLI -o /dev/null -w '%header{content-length}' "https://github.com/stablyai/orca/releases/latest/download/orca-server-linux-${'$'}orca_arch.tar.gz" 2>/dev/null |
+          tr -dc '0-9' | awk '${'$'}1 > 0 { printf "%d\n", (${'$'}1 + 1023) / 1024 }' || true
+      }
       mark_provision_stage start
+      # Orca Server ships glibc builds only; say so before installing anything.
+      if [ "${'$'}target" = orca ] && [ "${'$'}horus_pkg" != apt ]; then
+        printf '%s\n' 'Orca Server needs Debian (glibc), and this Linux is Alpine. Add a Debian user in Horus Settings, then open Orca Server there.' >&2
+        mark_provision_stage orca_failed
+        exit 27
+      fi
 
       if [ "${'$'}target" = shell ]; then
         if ! command -v zsh >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 ||
@@ -1911,6 +2111,18 @@ ${PACKAGE_LOCK_SCRIPT.prependIndent("      ")}
           mark_provision_stage apk
           if ! pkg_install /root/.cache/horus/alpine-bootstrap.log ${'$'}pkgs_claude; then
             if ! command -v zsh >/dev/null 2>&1 || ! zsh -fc ':' >/dev/null 2>&1 || ! command -v bash >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+              mark_provision_stage apk_failed
+              exit 21
+            fi
+          fi
+        fi
+      elif [ "${'$'}target" = orca ]; then
+        if ! command -v zsh >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 ||
+          [ ! -x /usr/bin/python3 ] || ! command -v bash >/dev/null 2>&1 || ! ps -p "${'$'}${'$'}" -o lstart= >/dev/null 2>&1; then
+          mark_provision_stage apk
+          if ! pkg_install /root/.cache/horus/alpine-bootstrap.log ${'$'}pkgs_orca; then
+            if ! command -v zsh >/dev/null 2>&1 || ! zsh -fc ':' >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 ||
+              ! command -v curl >/dev/null 2>&1 || ! command -v bash >/dev/null 2>&1; then
               mark_provision_stage apk_failed
               exit 21
             fi
@@ -1973,6 +2185,18 @@ ${PACKAGE_LOCK_SCRIPT.prependIndent("      ")}
           exit 22
         fi
       fi
+      if [ "${'$'}target" = orca ]; then
+        # Orca starts the agents by name: give it the app's own installs.
+        $AGENT_STUBS_SCRIPT
+        if [ ! -x /usr/local/bin/orca-ide ] || [ ! -s /opt/horus/orca-server/current ] || [ ! -f "${'$'}target_marker" ]; then
+          mark_provision_stage orca
+          rm -f "${'$'}target_marker"
+          if ! run_downloading 'Orca Server' "${'$'}(orca_download_kb)" /opt/horus/orca-server/.download /root/.cache/horus/orca-install.log $GUEST_ORCA_INSTALLER_PATH; then
+            mark_provision_stage orca_failed
+            exit 27
+          fi
+        fi
+      fi
       $CODEX_INSTALL_SCRIPT
       if [ "${'$'}target" = codex ] && codex_stamped; then
         prune_codex_backup || true
@@ -2029,7 +2253,7 @@ ${PACKAGE_LOCK_SCRIPT.prependIndent("      ")}
         opencode_payload_valid=true
       fi
 
-      if [ "${'$'}target" != shell ] && [ "${'$'}target" != github ]; then
+      if [ "${'$'}target" != shell ] && [ "${'$'}target" != github ] && [ "${'$'}target" != orca ]; then
         # npm's global bin links are not consistent across Alpine/PRoot and
         # published entrypoints can lose their execute bit. Rebuild only the
         # launcher requested by this first app launch.
@@ -2129,6 +2353,9 @@ EOF
           mark_provision_stage codex_failed
           exit 23
         fi
+      elif [ "${'$'}target" = orca ]; then
+        test -x /usr/local/bin/orca-ide
+        test -s /opt/horus/orca-server/current
       else
         test -x /root/.local/bin/opencode
       fi
@@ -2156,6 +2383,11 @@ EOF
         $TOOLCHAIN_PROVISION_SCRIPT
       else
         $APK_MIRROR_SCRIPT
+        # Provisioning writes these too; a ready Orca Server skips it, so
+        # refresh them here (cheap, and current with this app version).
+        if [ "${'$'}{HORUS_TOOLCHAIN_TARGET:-}" = orca ]; then
+          $AGENT_STUBS_SCRIPT
+        fi
         printf '%s\n\033[1A\033[2K' HORUS_TOOLCHAIN_READY
       fi
       # The install log has done its job; start the app on a clean screen
@@ -2305,113 +2537,7 @@ ${DOTNET_ENV_SCRIPT.prependIndent("      ")}
       mv -f "${'$'}login_shell.tmp" "${'$'}login_shell"
       grep -qx "${'$'}login_shell" /etc/shells 2>/dev/null || echo "${'$'}login_shell" >> /etc/shells
       sed -i "s#^\(${'$'}user:[^:]*:${'$'}uid:${'$'}gid:[^:]*:[^:]*:\).*#\1${'$'}login_shell#" /etc/passwd
-      # The agents install on first use, like the app's tiles do. Stubs in
-      # /usr/local/bin install the real launcher into ~/.local/bin, which
-      # comes first on PATH, then hand over to it.
-      agent_installer=/usr/local/lib/horus/install-agent
-      mkdir -p /usr/local/lib/horus
-      cat > "${'$'}agent_installer.tmp" <<'HORUS_INSTALLER'
-      #!/bin/sh
-      set -u
-      tool="${'$'}1"
-      shift
-      launcher="${'$'}HOME/.local/bin/${'$'}tool"
-      cache="${'$'}HOME/.cache/horus"
-      case "${'$'}tool" in
-        claude) name="Claude Code" ;;
-        codex) name="Codex" ;;
-        opencode) name="OpenCode" ;;
-        *) printf 'horus: unknown agent %s\n' "${'$'}tool" >&2; exit 2 ;;
-      esac
-      # Prefer the app's own install, run in its harness home, so SSH shares
-      # the app's login, settings, and trusted folders.
-      app_home=${'$'}(sed -n "s#^${'$'}tool=##p" $GUEST_AGENT_HOMES_PATH 2>/dev/null)
-      if [ -n "${'$'}app_home" ] && [ -x "${'$'}app_home/.local/bin/${'$'}tool" ]; then
-        export HOME="${'$'}app_home" XDG_CONFIG_HOME="${'$'}app_home/.config" XDG_DATA_HOME="${'$'}app_home/.local/share" XDG_CACHE_HOME="${'$'}app_home/.cache"
-        export PATH="${'$'}app_home/.local/bin:${'$'}PATH"
-        if [ "${'$'}tool" = codex ]; then export NPM_CONFIG_PREFIX="${'$'}app_home/.local" npm_config_prefix="${'$'}app_home/.local"; fi
-        exec "${'$'}app_home/.local/bin/${'$'}tool" "${'$'}@"
-      fi
-      # On Debian the user cannot run apt; Horus's app tiles install the
-      # system packages as root, and these need only what is already there.
-${PACKAGE_LOCK_SCRIPT.prependIndent("      ")}
-      system_packages() {
-        if command -v apk >/dev/null 2>&1; then
-          pkg_lock_take
-          if apk add --no-cache --no-progress "${'$'}@" 7>&-; then package_status=0; else package_status=${'$'}?; fi
-          pkg_lock_release
-          return "${'$'}package_status"
-        else
-          true
-        fi
-      }
-      install_claude() {
-        system_packages bash curl ca-certificates git libgcc libstdc++ &&
-          curl --connect-timeout 15 --max-time 300 -fsSL https://claude.ai/install.sh -o "${'$'}cache/claude-install.sh" &&
-          { [ "${'$'}(head -c 2 "${'$'}cache/claude-install.sh")" = '#!' ] || { printf '%s\n' "$CLAUDE_INSTALLER_NOT_SCRIPT" >&2; false; }; } &&
-          bash "${'$'}cache/claude-install.sh"
-      }
-      # Debian's Node.js comes from the app tile's root provisioning. Say so
-      # rather than blaming the connection.
-      node_packages() {
-        if test -x /usr/bin/node && command -v npm >/dev/null 2>&1; then return 0; fi
-        system_packages bash ca-certificates git nodejs npm libgcc libstdc++ || return 1
-        if test -x /usr/bin/node && command -v npm >/dev/null 2>&1; then return 0; fi
-        printf '%s needs Node.js, which an SSH login cannot install here. Open %s once in the Horus app, then try again.\n' "${'$'}name" "${'$'}name" >&2
-        exit 1
-      }
-      install_npm_agent() {
-        node_packages &&
-          npm install --global --force --prefix "${'$'}HOME/.local" --no-package-lock --no-audit --no-fund --no-progress --loglevel=error "${'$'}1"
-      }
-      # npm's bin links lose their execute bit under PRoot; launch the entry
-      # points through small scripts instead, as the app does.
-      write_launcher() {
-        rm -f "${'$'}launcher" &&
-          printf '#!/bin/sh\nexec %s "%s" "$@"\n' "${'$'}1" "${'$'}2" > "${'$'}launcher" &&
-          chmod 755 "${'$'}launcher"
-      }
-${CODEX_INSTALL_SCRIPT.prependIndent("      ")}
-      install_codex() {
-        node_packages && install_codex_package && write_launcher /usr/bin/node '${'$'}HOME/.local/lib/node_modules/@openai/codex/bin/codex.js'
-      }
-      install_opencode() {
-        install_npm_agent opencode-ai || return 1
-        # The package may pick a native binary named opencode.exe (it does on Alpine).
-        entry="${'$'}HOME/.local/lib/node_modules/opencode-ai/bin/opencode"
-        [ -f "${'$'}entry" ] || entry="${'$'}entry.exe"
-        test -f "${'$'}entry" && chmod u+rx "${'$'}entry" && write_launcher '' "${'$'}entry"
-      }
-      agent_ready() {
-        test -x "${'$'}launcher" && { [ "${'$'}tool" != codex ] || codex_stamped; }
-      }
-      if ! agent_ready; then
-        mkdir -p "${'$'}HOME/.local/bin" "${'$'}cache"
-        # Two sessions typing the same command install it once.
-        exec 9>"${'$'}cache/${'$'}tool-launch.lock"
-        flock 9
-        if ! agent_ready; then
-          printf '%s is not installed yet. Installing it now (first run only, needs internet)...\n' "${'$'}name" >&2
-          if ! "install_${'$'}tool" >&2 || [ ! -x "${'$'}launcher" ]; then
-            printf 'Could not install %s. Check the internet connection and try again.\n' "${'$'}name" >&2
-            exit 127
-          fi
-          printf '%s is installed.\n' "${'$'}name" >&2
-        fi
-        exec 9>&-
-      fi
-      exec "${'$'}launcher" "${'$'}@"
-      HORUS_INSTALLER
-      chmod 755 "${'$'}agent_installer.tmp"
-      mv -f "${'$'}agent_installer.tmp" "${'$'}agent_installer"
-      for agent in claude codex opencode; do
-        stub="/usr/local/bin/${'$'}agent"
-        # Never replace a real install someone put here (npm -g does).
-        if [ -e "${'$'}stub" ] && ! grep -q '^# horus-agent-stub$' "${'$'}stub" 2>/dev/null; then continue; fi
-        printf '#!/bin/sh\n# horus-agent-stub\nexec %s %s "$@"\n' "${'$'}agent_installer" "${'$'}agent" > "${'$'}stub.tmp"
-        chmod 755 "${'$'}stub.tmp"
-        mv -f "${'$'}stub.tmp" "${'$'}stub"
-      done
+${AGENT_STUBS_SCRIPT.prependIndent("      ")}
       # Claude turns cross-session messaging off (with a warning) when it
       # cannot find a uid map, which Android kernels lack; the app passes an
       # explicit socket. Do the same for interactive SSH logins only.

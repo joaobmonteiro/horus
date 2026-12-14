@@ -37,6 +37,9 @@ class TerminalRuntimeContractTest {
     assertTrue(TerminalRuntimeContract.isValidToolchainTarget(TerminalRuntimeContract.TOOLCHAIN_TARGET_CLAUDE))
     assertTrue(TerminalRuntimeContract.isValidToolchainTarget(TerminalRuntimeContract.TOOLCHAIN_TARGET_CODEX))
     assertTrue(TerminalRuntimeContract.isValidToolchainTarget(TerminalRuntimeContract.TOOLCHAIN_TARGET_OPENCODE))
+    assertTrue(TerminalRuntimeContract.isValidToolchainTarget(TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA))
+    assertEquals("orca", TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA)
+    assertFalse(TerminalRuntimeContract.isValidToolchainTarget("orca-ide"))
     assertFalse(TerminalRuntimeContract.isValidToolchainTarget("all"))
   }
 

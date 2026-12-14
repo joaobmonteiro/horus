@@ -10,6 +10,8 @@ describe('install progress stages', () => {
       expect(installStepForStage(stage, 'claude')).toBe(2);
     }
     expect(installStepForStage('ready', 'opencode')).toBe(3);
+    expect(installStepForStage('orca', 'orca')).toBe(2);
+    expect(installStepForStage('ready', 'orca')).toBe(3);
   });
 
   test('reads the last stage marker in a chunk', () => {

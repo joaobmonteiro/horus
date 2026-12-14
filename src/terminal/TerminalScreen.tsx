@@ -143,6 +143,7 @@ function toolchainInstallError(target: TerminalToolchainTarget): string {
   if (target === 'claude') return 'toolchain_install_failed';
   if (target === 'codex') return 'toolchain_codex_install_failed';
   if (target === 'opencode') return 'toolchain_opencode_install_failed';
+  if (target === 'orca') return 'toolchain_orca_install_failed';
   return 'toolchain_install_failed';
 }
 
@@ -322,10 +323,11 @@ export function TerminalScreen({client: providedClient, runtime = undefined, onB
   const completionDeliveredRef = React.useRef(false);
   // Interactive sessions parse and draw natively. One-off shell commands that
   // wait for a completion marker, and the GitHub login flow, keep the JS path
-  // because they scan output in JS.
+  // because they scan output in JS. Orca Server is a long-running log stream
+  // the user reads and stops with Ctrl+C: native like an interactive shell.
+  const agentHarness = toolchain === 'claude' || toolchain === 'codex' || toolchain === 'opencode';
   const nativeHarness = Platform.OS === 'android' && !Platform.isTesting &&
-    (toolchain === 'claude' || toolchain === 'codex' || toolchain === 'opencode' ||
-      (toolchain === 'shell' && completionMarker === undefined));
+    (agentHarness || toolchain === 'orca' || (toolchain === 'shell' && completionMarker === undefined));
   const nativeTerminalInput = Platform.OS === 'android' && !Platform.isTesting;
   const nativeOpenCode = nativeHarness && toolchain === 'opencode';
 
@@ -407,7 +409,7 @@ export function TerminalScreen({client: providedClient, runtime = undefined, onB
     });
     void readDeviceSnapshot().then(snapshot => {
       if (!mountedRef.current || snapshot?.online !== false) return;
-      setInstallFailure(current => current === undefined ? current : {...current, kind: 'offline'});
+      setInstallFailure(current => current === undefined || current.kind === 'needs_debian' ? current : {...current, kind: 'offline'});
     });
   }, [completionMarker]);
 
@@ -1165,8 +1167,9 @@ export function TerminalScreen({client: providedClient, runtime = undefined, onB
     // A shell has no full-screen redraw to protect: resize it like a desktop
     // terminal so the prompt stays above the keyboard. Neither does a
     // full-screen (alternate-screen) app like Codex: it redraws cleanly and
-    // fits its header and composer into the space above the keyboard.
-    if (nativeHarness && toolchain !== 'shell' && !nativeScreen.alternate && expandedRows !== undefined && size.columns === requested?.columns && size.rows < expandedRows) return;
+    // fits its header and composer into the space above the keyboard. Orca
+    // Server's log is like a shell's: its newest lines stay above the keyboard.
+    if (nativeHarness && agentHarness && !nativeScreen.alternate && expandedRows !== undefined && size.columns === requested?.columns && size.rows < expandedRows) return;
     const nextSize = {rows: size.rows, columns: size.columns};
     requestedSizeRef.current = nextSize;
     if (nativeHarness) {
@@ -1186,7 +1189,7 @@ export function TerminalScreen({client: providedClient, runtime = undefined, onB
       const result = await client.resizeSession(nextRequestId('resize'), activeSession, nextSize.rows, nextSize.columns);
       if (result.kind === 'error') throw new Error('terminal_resize_failed');
     });
-  }, [client, nativeHarness, nativeScreen.alternate, size.rows, size.columns, state, toolchain]);
+  }, [agentHarness, client, nativeHarness, nativeScreen.alternate, size.rows, size.columns, state, toolchain]);
 
   const startupOverlay = (state === 'starting' || state === 'running') && toolchain !== 'shell' &&
     (nativeOpenCode || (nativeSessionId !== undefined && !nativeHarnessReady) || (installReadyRef.current && !harnessFrameReady && frame?.alternate === true))

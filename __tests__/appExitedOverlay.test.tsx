@@ -40,3 +40,11 @@ test('normal exits, ordinary shell command errors and GitHub interrupts stay dis
   expect(appExitKind('github', {signal: 'sigint'})).toBe('interrupted');
   expect(appExitKind('codex', {exitCode: 1})).toBe('unexpected');
 });
+
+test('stopping Orca Server with Ctrl+C is a normal close, but a crash stays reportable', () => {
+  expect(appExitKind('orca', {signal: 'sigint'})).toBe('closed');
+  expect(appExitKind('orca', {exitCode: 130})).toBe('closed');
+  expect(appExitKind('orca', {exitCode: 0})).toBe('closed');
+  expect(appExitKind('orca', {exitCode: 1})).toBe('unexpected');
+  expect(appExitKind('orca', {signal: 'sigkill'})).toBe('unexpected');
+});

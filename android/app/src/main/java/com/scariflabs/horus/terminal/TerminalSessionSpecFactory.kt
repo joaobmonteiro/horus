@@ -3,6 +3,7 @@ package com.scariflabs.horus.terminal
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
+import android.net.NetworkCapabilities
 import java.io.File
 
 /**
@@ -125,6 +126,12 @@ class TerminalSessionSpecFactory(
           rootHelper = harnessUser == null,
           // The user's own terminal runs the app's harnesses, like SSH does.
           harnessHomes = if (harnessUser == null) existingHarnessHomes(profileUsername) else emptyList(),
+          // Read fresh on every start, relaunches included: Tailscale and Wi-Fi come and go.
+          extraEnvironment = if (toolchainTarget == TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA) {
+            GuestNetwork.environment(networkAddresses())
+          } else {
+            emptyList()
+          },
         )
       }
       BuildOutcome.Success(
@@ -317,6 +324,25 @@ class TerminalSessionSpecFactory(
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
     val network = connectivity.activeNetwork ?: return emptyList()
     connectivity.getLinkProperties(network)?.dnsAddresses().orEmpty()
+  } catch (_: RuntimeException) {
+    emptyList()
+  }
+
+  /** Every address of every network Android lets the app see, for [GuestNetwork]. */
+  @Suppress("DEPRECATION")
+  private fun networkAddresses(): List<GuestNetwork.Address> = try {
+    val connectivity = context.getSystemService(ConnectivityManager::class.java) ?: return emptyList()
+    connectivity.allNetworks.flatMap { network ->
+      val link = connectivity.getLinkProperties(network) ?: return@flatMap emptyList()
+      val name = link.interfaceName ?: return@flatMap emptyList()
+      val capabilities = connectivity.getNetworkCapabilities(network)
+      val vpn = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+      val local = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+        capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+      link.linkAddresses.mapNotNull { linkAddress ->
+        linkAddress.address?.hostAddress?.let { GuestNetwork.Address(name, it, linkAddress.prefixLength, vpn, local) }
+      }
+    }
   } catch (_: RuntimeException) {
     emptyList()
   }

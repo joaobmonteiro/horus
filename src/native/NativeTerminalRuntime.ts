@@ -72,6 +72,7 @@ export const TERMINAL_RUNTIME_ERROR_CODES = [
   'toolchain_github_install_failed',
   'toolchain_codex_install_failed',
   'toolchain_opencode_install_failed',
+  'toolchain_orca_install_failed',
   'toolchain_normalization_failed',
   'not_installed',
 ] as const;
@@ -102,6 +103,7 @@ export type TerminalRuntimeErrorCode =
   | 'toolchain_github_install_failed'
   | 'toolchain_codex_install_failed'
   | 'toolchain_opencode_install_failed'
+  | 'toolchain_orca_install_failed'
   | 'toolchain_normalization_failed'
   | 'not_installed';
 
@@ -215,9 +217,10 @@ export const TERMINAL_TOOLCHAIN_TARGETS = [
   'claude',
   'codex',
   'opencode',
+  'orca',
 ] as const;
 
-export type TerminalToolchainTarget = 'shell' | 'github' | 'claude' | 'codex' | 'opencode';
+export type TerminalToolchainTarget = 'shell' | 'github' | 'claude' | 'codex' | 'opencode' | 'orca';
 
 export type ProvisionToolchainResponse = {
   requestId: string;

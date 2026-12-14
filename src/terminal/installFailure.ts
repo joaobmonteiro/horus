@@ -4,7 +4,7 @@ import {readProvisionDiagnostics, safeExitCode, safeProvisionStage, sanitizeProv
 import {toolchainInstallLabel} from './toolchainLabels';
 
 /** Why a first-run install stopped, as far as Horus can tell. */
-export type InstallFailureKind = 'offline' | 'network' | 'storage' | 'permissions' | 'node_version' | 'packages' | 'unknown';
+export type InstallFailureKind = 'offline' | 'network' | 'storage' | 'permissions' | 'node_version' | 'packages' | 'needs_debian' | 'unknown';
 
 export type InstallFailure = Readonly<{
   kind: InstallFailureKind;
@@ -30,8 +30,13 @@ const NETWORK_PATTERN = new RegExp([
   'secure download connection failed',
 ].join('|'), 'i');
 
+const NEEDS_DEBIAN_PATTERN = /Orca Server needs Debian/i;
+
 /** Classifies a failed install from its log, its last stage, and whether Android sees a network. */
 export function classifyInstallFailure(log: string, stage: string | undefined, online: boolean | undefined): InstallFailureKind {
+  // Orca Server's installer refuses musl (Alpine) up front; no retry or
+  // connection can fix that, so it outranks every other reading.
+  if (NEEDS_DEBIAN_PATTERN.test(log)) return 'needs_debian';
   if (online === false) return 'offline';
   if (/ENOSPC|No space left on device/i.test(log)) return 'storage';
   if (NETWORK_PATTERN.test(log)) return 'network';
@@ -79,6 +84,8 @@ export function installFailureCopy(failure: InstallFailure, toolchain: TerminalT
       return {title, reason: 'Horus couldn’t write the files it needs.', advice: 'Try again. If it keeps failing, report it with the log below.'};
     case 'node_version':
       return {title, reason: `${label} needs a newer Node.js than this Linux has.`, advice: 'Report it with the log below so Horus can ship a compatible version.'};
+    case 'needs_debian':
+      return {title, reason: `${label} needs a Debian user; this user’s Linux is Alpine.`, advice: `${label} only runs on Debian. Add a Debian user from your user card on Home, sign in as that user, then open ${label} again.`};
     case 'packages':
       return {title, reason: 'The system packages didn’t install.', advice: 'This is usually the connection or the package mirror. Try again, or pick another mirror in Settings › Downloads.'};
     case 'unknown':

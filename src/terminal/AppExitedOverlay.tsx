@@ -30,6 +30,8 @@ function exitDetail(exit: AppExit): string | undefined {
 /** Mirrored by TerminalSessionContract: a CLI error alone is not crash evidence. */
 export function appExitKind(toolchain: TerminalToolchainTarget, exit: AppExit): 'closed' | 'command_failed' | 'interrupted' | 'unexpected' {
   if (appExitedCleanly(exit)) return 'closed';
+  // Ctrl+C is how Orca Server is meant to stop: a normal close, not a crash.
+  if (toolchain === 'orca' && (exit.signal === 'sigint' || (exit.signal === undefined && exit.exitCode === 130))) return 'closed';
   if (toolchain === 'github' && (exit.signal === 'sigint' || (exit.signal === undefined && exit.exitCode === 130))) return 'interrupted';
   if (exit.signal !== undefined || exit.exitCode === undefined || exit.exitCode > 128) return 'unexpected';
   const output = exit.output ?? '';

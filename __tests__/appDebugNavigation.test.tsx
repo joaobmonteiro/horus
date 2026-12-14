@@ -85,7 +85,7 @@ jest.mock('../src/terminal/TerminalScreen', () => ({
 }));
 
 jest.mock('../src/ui/MetroHomeScreen', () => ({
-  MetroHomeScreen: ({onOpen, onOpenGithubLogin, onOpenGithubAccount, onResumeSession, githubAccount, onOpenUser}: {onOpenUser?: () => void; onOpen: (target: {title: string; eyebrow: string; toolchain?: 'claude' | 'github'; command?: string; kind?: 'files'}) => void; onOpenGithubLogin: () => void; onOpenGithubAccount?: () => void; onResumeSession?: (session: {sessionId: string; toolchain: string; startedAtMs: number; command?: string}) => void; githubAccount?: {username: string; avatarUrl?: string}}) => require('react').createElement(
+  MetroHomeScreen: ({onOpen, onOpenGithubLogin, onOpenGithubAccount, onResumeSession, githubAccount, onOpenUser}: {onOpenUser?: () => void; onOpen: (target: {title: string; eyebrow: string; toolchain?: 'claude' | 'github' | 'orca'; command?: string; kind?: 'files'}) => void; onOpenGithubLogin: () => void; onOpenGithubAccount?: () => void; onResumeSession?: (session: {sessionId: string; toolchain: string; startedAtMs: number; command?: string}) => void; githubAccount?: {username: string; avatarUrl?: string}}) => require('react').createElement(
     require('react-native').View,
     {testID: 'metro-home'},
     require('react').createElement(require('react-native').Pressable, {testID: 'metro-open-user', onPress: onOpenUser}),
@@ -118,6 +118,10 @@ jest.mock('../src/ui/MetroHomeScreen', () => ({
     require('react').createElement(
       require('react-native').Pressable,
       {testID: 'metro-open-claude', onPress: () => onOpen({title: 'Claude Code', eyebrow: 'AI WORKBENCH', command: 'claude', toolchain: 'claude'})},
+    ),
+    require('react').createElement(
+      require('react-native').Pressable,
+      {testID: 'metro-open-orca', onPress: () => onOpen({title: 'Orca Server', eyebrow: 'REMOTE SERVER', command: 'exec horus-orca serve', toolchain: 'orca'})},
     ),
     require('react').createElement(
       require('react-native').Pressable,
@@ -344,6 +348,33 @@ describe('debug navigation', () => {
     expect(terminal.props.existingSessionId).toBe('s-1-2');
     expect(terminal.props.toolchain).toBe('codex');
     expect(terminal.props.sessionCommand).toBe('cd /workspace/projects/demo && exec codex');
+    await ReactTestRenderer.act(async () => {
+      renderer.unmount();
+      await Promise.resolve();
+    });
+  });
+
+  test('opens Orca Server straight in a terminal, without the project chooser agents use', async () => {
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(<App />);
+      for (let index = 0; index < 12; index += 1) await Promise.resolve();
+    });
+    await ReactTestRenderer.act(async () => {
+      backHandler?.({} as never);
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+    await ReactTestRenderer.act(async () => {
+      renderer.root.findByProps({testID: 'metro-open-orca'}).props.onPress();
+      for (let index = 0; index < 8; index += 1) await Promise.resolve();
+    });
+
+    expect(renderer.root.findAllByProps({testID: 'project-hub-screen'})).toHaveLength(0);
+    const terminal = renderer.root.findByProps({testID: 'debug-terminal'});
+    expect(terminal.props.toolchain).toBe('orca');
+    expect(terminal.props.sessionCommand).toBe('exec horus-orca serve');
+    expect(terminal.props.screenTitle).toBe('Orca Server');
+    expect(terminal.props.existingSessionId).toBeUndefined();
     await ReactTestRenderer.act(async () => {
       renderer.unmount();
       await Promise.resolve();

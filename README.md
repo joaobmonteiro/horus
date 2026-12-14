@@ -102,6 +102,14 @@ and a read-only file browser previews it and copies folders to Downloads.
 </td></tr>
 <tr><td>
 
+### 𓇯 A server for Orca
+On Debian, the Orca Server tile runs [Orca](https://github.com/stablyai/orca)'s
+headless server, so Orca Desktop and Orca Mobile can drive agents on the phone
+over Tailscale. Experimental; see [the guide](docs/orca-server.md).
+
+</td></tr>
+<tr><td>
+
 ### 𓂀 Private by default
 No analytics, ads, crash reporting, or Google services. A password locks the
 app after 15 minutes in the background, and Horus never touches your agent
@@ -128,6 +136,21 @@ through `adb forward`, so nothing is exposed on Wi-Fi. Logins are key-only,
 root is refused, and pairing needs your Horus password. **Settings → Remote
 access** turns it off and lists paired computers you can revoke. The
 [CLI guide](https://scariflabs.com/horus/docs/cli) covers setup from scratch.
+
+## 𓇯 Run Orca Server on the phone (experimental)
+
+The **Orca Server** tile turns a phone with a Debian user into a remote server
+for [Orca](https://github.com/stablyai/orca) Desktop and Orca Mobile. It
+installs the official arm64 release after checking its SHA-256, then runs it
+as a normal Horus session, so it keeps going with the screen off.
+
+With [Tailscale](https://tailscale.com) connected on Android, the server
+listens only on the phone's tailnet address; without it, only on loopback
+(reach it over USB with `adb forward`). Public addresses are always refused
+and every client has to pair. Agents use the logins from their Horus tiles.
+
+The [Orca Server guide](docs/orca-server.md) covers setup, pairing, keeping
+it running on a phone, recovery after a reboot, and what is verified so far.
 
 ## 𓇳 How it works
 
@@ -160,7 +183,12 @@ still apply.
 
 Remote access stays off until you pair a computer or turn it on. Any app on
 the phone can reach loopback ports, so the paired key is what keeps others
-out.
+out. The same goes for Orca Server: treat its pairing links like passwords,
+because a paired client can open terminals as your user. Orca also starts
+agents with their permission prompts off by default, so an agent launched
+from Orca can run any command, `sudo` included, without asking; the
+[guide](docs/orca-server.md#permission-prompts-are-off-by-default) shows how
+to turn them back on.
 
 <a id="for-developers"></a>
 

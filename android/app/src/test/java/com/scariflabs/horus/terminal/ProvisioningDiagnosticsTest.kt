@@ -78,6 +78,8 @@ class ProvisioningDiagnosticsTest {
     assertEquals(1, result.exitCode)
     assertEquals("EBADENGINE: incompatible Node.js version.", result.log)
     assertEquals("toolchain_normalization_failed", ProvisioningResult("failed", stage = "normalize_failed").errorCode())
+    assertEquals("toolchain_orca_install_failed", ProvisioningResult("failed", stage = "orca_failed").errorCode())
+    assertEquals("toolchain_network", ProvisioningResult("failed", stage = "orca_failed", log = "Could not resolve a download host.").errorCode())
     assertEquals("toolchain_incomplete", ProvisioningResult("incomplete", 0).errorCode())
     assertEquals("toolchain_install_failed", ProvisioningResult("failed", stage = "codex_failed", log = "No space left on device.").errorCode())
     assertEquals("toolchain_install_failed", ProvisioningResult("failed", stage = "codex_failed", log = "A required platform package is unavailable.").errorCode())
@@ -119,5 +121,14 @@ class ProvisioningDiagnosticsTest {
     val result = run("sleep 2 & echo ENOSPC >&2; exit 8")
     assertEquals(8, result.exitCode)
     assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) < 1800)
+  }
+  @Test fun orcaDebianRequirementSurvivesAsItsOwnSafeSummary() {
+    val result = run("echo HORUS_INSTALL_STAGE=start; echo HORUS_INSTALL_STAGE=orca_failed; echo 'Orca Server needs Debian (glibc), and this Linux is Alpine. Add a Debian user in Horus Settings, then open Orca Server there.' >&2; exit 27")
+    assertEquals(27, result.exitCode)
+    assertEquals("orca_failed", result.stage)
+    assertEquals("Orca Server needs Debian (glibc). Add a Debian user in Settings.", result.log)
+    assertEquals("toolchain_orca_install_failed", result.errorCode())
+    assertEquals("orca_failed", result.fields()["stage"])
+    assertTrue(ProvisioningText.stages.containsAll(listOf("orca", "orca_failed")))
   }
 }

@@ -50,8 +50,9 @@ type InstallFailedOverlayProps = Readonly<{
 /** Covers the terminal when a first-run install fails: why, the log, and what to do next. */
 export function InstallFailedOverlay({failure, toolchain, onRetry, onReport, onBack}: InstallFailedOverlayProps): React.JSX.Element {
   const copy = installFailureCopy(failure, toolchain);
-  // Nothing to report when the phone was simply offline.
-  const reportable = failure.kind !== 'offline';
+  // Nothing to report when the phone was simply offline, or the user's Linux
+  // cannot run the app at all.
+  const reportable = failure.kind !== 'offline' && failure.kind !== 'needs_debian';
   return (
     <View style={styles.overlay} testID="terminal-install-failed">
       <ScrollView contentContainerStyle={styles.scroll}>

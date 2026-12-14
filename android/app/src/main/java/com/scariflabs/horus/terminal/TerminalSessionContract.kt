@@ -106,6 +106,10 @@ object TerminalSessionContract {
   /** Exit presentation policy mirrored in AppExitedOverlay for the React surface. */
   fun appExitKind(toolchain: String, status: ExitStatus, output: String): AppExitKind {
     if (status.signal == null && (status.exitCode == null || status.exitCode == 0)) return AppExitKind.CLOSED
+    // Ctrl+C is how Orca Server is meant to stop: a normal close, not a crash.
+    if (toolchain == TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA &&
+      (status.signal == "sigint" || (status.signal == null && status.exitCode == 130))
+    ) return AppExitKind.CLOSED
     if (toolchain == "github" && (status.signal == "sigint" || (status.signal == null && status.exitCode == 130))) {
       return AppExitKind.INTERRUPTED
     }

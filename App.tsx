@@ -55,6 +55,7 @@ type PendingCompletion =
   | Readonly<{kind: 'github-login'; marker: string; returnTo: 'home' | 'projects'}>
   | Readonly<{kind: 'github-logout'; marker: string}>;
 
+/** Agents that open in a project folder. Orca Server is not one: it serves the whole workspace. */
 function isHarnessTarget(target: MetroLaunchTarget): boolean {
   return target.sessionId === undefined && (
     target.toolchain === 'claude' || target.toolchain === 'codex' || target.toolchain === 'opencode'

@@ -1322,11 +1322,12 @@ class ProotSessionLauncherTest {
       val launches = TerminalRuntimeContract.let { contract ->
         listOf(
           contract.TOOLCHAIN_TARGET_SHELL, contract.TOOLCHAIN_TARGET_GITHUB, contract.TOOLCHAIN_TARGET_CLAUDE,
-          contract.TOOLCHAIN_TARGET_CODEX, contract.TOOLCHAIN_TARGET_OPENCODE,
+          contract.TOOLCHAIN_TARGET_CODEX, contract.TOOLCHAIN_TARGET_OPENCODE, contract.TOOLCHAIN_TARGET_ORCA,
         ).flatMap { target ->
           listOf(
             launcher.toolchainProvisionLaunchSpec(rootfs, home, target),
             launcher.toolchainSessionLaunchSpec(rootfs, home, guestUsername = "vishesh", target = target),
+            launcher.toolchainSessionLaunchSpec(rootfs, home, guestUsername = "vishesh", target = target, provision = false),
           )
         }
       } + launcher.remoteAccessLaunchSpec(rootfs, home, workspaceDir = null, guestUsername = "vishesh")
@@ -2170,6 +2171,240 @@ class ProotSessionLauncherTest {
           assertEquals(output.readText(), 0, syntax.exitValue())
         }
       }
+    } finally {
+      base.deleteRecursively()
+    }
+  }
+
+  private fun orcaFixture(base: File): Triple<File, File, ProotSessionLauncher> {
+    val rootfs = File(base, "rootfs").apply { mkdirs() }
+    File(rootfs, "etc").mkdirs()
+    val home = File(base, "home").apply { mkdirs() }
+    val hostProc = File(base, "proc").apply { mkdirs() }
+    File(hostProc, "stat").writeText("live stat\n")
+    File(hostProc, "loadavg").writeText("0.01 0.02 0.03 1/2 3\n")
+    // Orca sessions bind /dev/ptmx and /dev/pts, which the JVM test host may lack.
+    val hostDev = File(base, "dev").apply { mkdirs() }
+    listOf("null", "zero", "random", "urandom", "tty", "ptmx").forEach { File(hostDev, it).writeText("") }
+    File(hostDev, "pts").mkdirs()
+    return Triple(rootfs, home, launcher(base, hostProc, hostDev = hostDev))
+  }
+
+  private fun guestResourceText(name: String): String =
+    requireNotNull(javaClass.getResourceAsStream("/com/scariflabs/horus/terminal/guest/$name")).use { it.readBytes().decodeToString() }
+
+  @Test
+  fun orcaProvisioningIsDebianOnlyAndRunsTheBundledInstaller() {
+    val base = Files.createTempDirectory("horus-orca-provision").toFile()
+    try {
+      val (rootfs, home, launcher) = orcaFixture(base)
+      val launch = launcher.toolchainProvisionLaunchSpec(rootfs, home, TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA)
+      val script = launch.argv.last()
+
+      assertTrue(launch.argv.contains("-0"))
+      assertTrue(launch.environment.contains("HORUS_TOOLCHAIN_TARGET=orca"))
+      assertTrue(script.contains("shell|github|claude|codex|opencode|orca) ;;"))
+      val guard = script.indexOf("if [ \"${'$'}target\" = orca ] && [ \"${'$'}horus_pkg\" != apt ]; then")
+      assertTrue(guard > 0)
+      val guardBody = script.substring(guard, script.indexOf("fi", guard))
+      assertTrue(guardBody.contains("Orca Server needs Debian (glibc)"))
+      assertTrue(guardBody.contains(">&2"))
+      assertTrue(guardBody.contains("mark_provision_stage orca_failed"))
+      assertTrue(guardBody.contains("exit 27"))
+      // The guard runs before any package install.
+      assertTrue(guard < script.indexOf("pkg_install /root/.cache/horus/alpine-bootstrap.log ${'$'}pkgs_shell"))
+      assertTrue(script.contains("pkgs_orca=\"${'$'}pkgs_shell bash procps\""))
+      assertTrue(script.contains("pkg_install /root/.cache/horus/alpine-bootstrap.log ${'$'}pkgs_orca"))
+      assertTrue(script.contains(
+        "run_downloading 'Orca Server' \"${'$'}(orca_download_kb)\" /opt/horus/orca-server/.download /root/.cache/horus/orca-install.log /usr/local/lib/horus/orca-install",
+      ))
+      assertTrue(script.contains("-fsSLI -o /dev/null -w '%header{content-length}'"))
+      assertTrue(script.contains("https://github.com/stablyai/orca/releases/latest/download/orca-server-linux-"))
+      assertTrue(script.contains("[ \"${'$'}target\" != shell ] && [ \"${'$'}target\" != github ] && [ \"${'$'}target\" != orca ]"))
+      assertTrue(script.contains("elif [ \"${'$'}target\" = orca ]; then\n        test -x /usr/local/bin/orca-ide"))
+      // The agent commands Orca launches, written while provisioning.
+      assertTrue(script.contains("for agent in claude codex opencode; do"))
+      assertTrue(script.contains("cat > \"${'$'}agent_installer.tmp\" <<'HORUS_INSTALLER'"))
+      assertEquals(1, script.lines().count { it == "HORUS_INSTALLER" })
+
+      val files = mapOf(
+        ProotSessionLauncher.GUEST_ORCA_INSTALLER_PATH to "orca-install",
+        ProotSessionLauncher.GUEST_HORUS_ORCA_PATH to "horus-orca",
+        ProotSessionLauncher.GUEST_NET_SHIM_PATH to "horus-net-shim.cjs",
+      )
+      for ((guestPath, resource) in files) {
+        val file = File(rootfs, guestPath.trimStart('/'))
+        assertTrue("$guestPath missing", file.isFile)
+        assertEquals(guestResourceText(resource), file.readText())
+      }
+      assertTrue(File(rootfs, ProotSessionLauncher.GUEST_ORCA_INSTALLER_PATH.trimStart('/')).canExecute())
+      assertTrue(File(rootfs, ProotSessionLauncher.GUEST_HORUS_ORCA_PATH.trimStart('/')).canExecute())
+
+      // Other targets neither install Orca nor run its steps.
+      val other = File(base, "rootfs-other").apply { mkdirs(); File(this, "etc").mkdirs() }
+      launcher.toolchainProvisionLaunchSpec(other, home, TerminalRuntimeContract.TOOLCHAIN_TARGET_CODEX)
+      assertFalse(File(other, ProotSessionLauncher.GUEST_HORUS_ORCA_PATH.trimStart('/')).exists())
+    } finally {
+      base.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun orcaSessionRunsAsTheProfileUserWithSudoNetworkEnvironmentAndFreshAgentStubs() {
+    val base = Files.createTempDirectory("horus-orca-session").toFile()
+    try {
+      val (rootfs, home, launcher) = orcaFixture(base)
+      val claudeHome = File(base, "harness-homes/claude").apply { mkdirs() }
+      val network = listOf(
+        "HORUS_NET_INTERFACES=[{\"name\":\"tun0\",\"address\":\"100.101.1.2\",\"prefix\":32}]",
+        "HORUS_TAILSCALE_ADDRESS=100.101.1.2",
+      )
+      val launch = launcher.toolchainSessionLaunchSpec(
+        rootfs, home, guestUsername = "nefer", target = TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA,
+        sessionCommand = "exec horus-orca serve", provision = false, rootHelper = true,
+        harnessHomes = listOf(ProotSessionLauncher.HarnessHome(TerminalRuntimeContract.TOOLCHAIN_TARGET_CLAUDE, "harness_claude", claudeHome)),
+        extraEnvironment = network,
+      )
+      assertTrue(launch.environment.containsAll(network))
+      assertTrue(launch.environment.contains("HORUS_TOOLCHAIN_TARGET=orca"))
+      assertTrue(launch.environment.contains("HORUS_ROOT_HELPER=1"))
+      assertTrue(launch.environment.contains("HORUS_SKIP_TOOLCHAIN_PROVISION=1"))
+      val binds = launch.argv.windowed(2).filter { it[0] == "-b" }.map { it[1] }
+      assertTrue(binds.contains("${File(base, "dev/ptmx").absolutePath}:/dev/ptmx"))
+      assertTrue(binds.contains("${File(base, "dev/pts").absolutePath}:/dev/pts"))
+      assertTrue(binds.contains("${claudeHome.canonicalPath}:/home/harness_claude"))
+      assertEquals("exec horus-orca serve", launch.argv[launch.argv.size - 2])
+      assertEquals("nefer", launch.argv[launch.argv.size - 5])
+      // A ready Orca Server skips provisioning, so the session refreshes the agent stubs itself.
+      val script = launch.argv[launch.argv.size - 7]
+      val skip = script.indexOf("if [ \"${'$'}{HORUS_TOOLCHAIN_TARGET:-}\" = orca ]; then")
+      assertTrue(skip > script.lastIndexOf("HORUS_SKIP_TOOLCHAIN_PROVISION"))
+      assertTrue(script.indexOf("for agent in claude codex opencode; do", skip) > skip)
+      assertTrue(File(rootfs, ProotSessionLauncher.GUEST_HORUS_ORCA_PATH.trimStart('/')).canExecute())
+
+      // Extra variables never replace the launcher's own.
+      for (bad in listOf("PATH=/tmp", "HOME=/tmp", "lower=1", "HORUS_X=a\nb", "=x", "HORUS_NET_INTERFACES")) {
+        assertThrows(IllegalArgumentException::class.java) {
+          launcher.toolchainSessionLaunchSpec(
+            rootfs, home, guestUsername = "nefer", target = TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA, extraEnvironment = listOf(bad),
+          )
+        }
+      }
+      assertThrows(IllegalArgumentException::class.java) {
+        launcher.toolchainSessionLaunchSpec(
+          rootfs, home, guestUsername = "nefer", target = TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA,
+          extraEnvironment = listOf("HORUS_LAN_ADDRESS=1", "HORUS_LAN_ADDRESS=2"),
+        )
+      }
+      // Other sessions carry no extra environment unless given one.
+      val shell = launcher.toolchainSessionLaunchSpec(rootfs, home, guestUsername = "nefer", target = TerminalRuntimeContract.TOOLCHAIN_TARGET_SHELL)
+      assertFalse(shell.environment.any { it.startsWith("HORUS_NET_INTERFACES=") })
+    } finally {
+      base.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun profileTerminalsGetHorusOrcaButHarnessSessionsDoNot() {
+    val base = Files.createTempDirectory("horus-orca-files").toFile()
+    try {
+      val (rootfs, home, launcher) = orcaFixture(base)
+      val horusOrca = File(rootfs, ProotSessionLauncher.GUEST_HORUS_ORCA_PATH.trimStart('/'))
+      launcher.toolchainSessionLaunchSpec(
+        rootfs, home, guestUsername = "harness_codex", guestUid = 61_002, target = TerminalRuntimeContract.TOOLCHAIN_TARGET_CODEX,
+      )
+      assertFalse(horusOrca.exists())
+      launcher.toolchainSessionLaunchSpec(
+        rootfs, home, guestUsername = "nefer", target = TerminalRuntimeContract.TOOLCHAIN_TARGET_SHELL, rootHelper = true,
+      )
+      assertTrue(horusOrca.isFile && horusOrca.canExecute())
+      val shim = File(rootfs, ProotSessionLauncher.GUEST_NET_SHIM_PATH.trimStart('/'))
+      assertEquals(guestResourceText("horus-net-shim.cjs"), shim.readText())
+      // A stale copy is replaced on the next start.
+      horusOrca.writeText("old")
+      launcher.toolchainSessionLaunchSpec(
+        rootfs, home, guestUsername = "nefer", target = TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA,
+      )
+      assertEquals(guestResourceText("horus-orca"), horusOrca.readText())
+    } finally {
+      base.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun orcaReadinessNeedsTheLauncherTheCurrentBuildAndTheMarker() {
+    val base = Files.createTempDirectory("horus-orca-ready").toFile()
+    try {
+      val (rootfs, home, launcher) = orcaFixture(base)
+      fun ready() = launcher.hasProvisionedToolchain(rootfs, home, TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA)
+      fun executable(file: File, text: String = "#!/bin/sh\nexit 0\n") = file.apply {
+        parentFile!!.mkdirs()
+        writeText(text)
+        setExecutable(true)
+      }
+      executable(File(rootfs, "usr/bin/zsh"))
+      val orcaIde = executable(File(rootfs, "usr/local/bin/orca-ide"), "#!/bin/sh\n# horus-orca-launcher\nexec /opt/horus/orca-server/v1.2.3/bin/orca-ide \"${'$'}@\"\n")
+      val serverRoot = File(rootfs, "opt/horus/orca-server").apply { mkdirs() }
+      val current = File(serverRoot, "current").apply { writeText("v1.2.3\n") }
+      val build = File(serverRoot, "v1.2.3")
+      executable(File(build, "bin/orca-ide"))
+      val marker = File(home, ".cache/horus/orca.ready").apply { parentFile!!.mkdirs() }
+      assertFalse("no ready marker yet", ready())
+      marker.writeText("ready\n")
+      assertTrue(ready())
+
+      File(rootfs, "usr/bin/zsh").delete()
+      assertFalse("zsh is required", ready())
+      executable(File(rootfs, "usr/bin/zsh"))
+
+      orcaIde.setExecutable(false)
+      assertFalse("launcher must be executable", ready())
+      orcaIde.delete()
+      val elsewhere = executable(File(base, "elsewhere/orca-ide"))
+      Files.createSymbolicLink(orcaIde.toPath(), elsewhere.toPath())
+      assertFalse("a symlinked launcher is not trusted", ready())
+      orcaIde.delete()
+      executable(orcaIde)
+      assertTrue(ready())
+
+      current.writeText("")
+      assertFalse("empty current", ready())
+      current.writeText("v9.9.9\n")
+      assertFalse("current names a build that is not there", ready())
+      current.writeText("../../../etc\n")
+      assertFalse("current must be a release name", ready())
+      current.writeText("v1.2.3\n" + "x".repeat(200))
+      assertFalse("oversized current", ready())
+      current.delete()
+      Files.createSymbolicLink(current.toPath(), File(base, "elsewhere/current").apply { writeText("v1.2.3\n") }.toPath())
+      assertFalse("a symlinked current is not trusted", ready())
+      current.delete()
+      current.writeText("v1.2.3\n")
+      assertTrue(ready())
+
+      File(build, "bin/orca-ide").delete()
+      assertFalse("the build lacks bin/orca-ide", ready())
+      executable(File(build, "bin/orca-ide"))
+      marker.delete()
+      assertFalse(ready())
+    } finally {
+      base.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun remoteAccessEmbedsTheSharedAgentStubsAtColumnZero() {
+    val base = Files.createTempDirectory("horus-agent-stubs").toFile()
+    try {
+      val (rootfs, home, launcher) = orcaFixture(base)
+      val launch = launcher.remoteAccessLaunchSpec(rootfs, home, workspaceDir = null, guestUsername = "luna")
+      val script = launch.argv[launch.argv.indexOf("horus-remote-access") - 1]
+      assertTrue(script.contains(ProotSessionLauncher.AGENT_STUBS_SCRIPT))
+      assertTrue(ProotSessionLauncher.AGENT_STUBS_SCRIPT.startsWith("# The agents install on first use"))
+      assertTrue(ProotSessionLauncher.AGENT_STUBS_SCRIPT.trimEnd().endsWith("done"))
+      assertTrue(ProotSessionLauncher.AGENT_STUBS_SCRIPT.lines().contains("HORUS_INSTALLER"))
+      // SSH logins can pair too.
+      assertTrue(File(rootfs, ProotSessionLauncher.GUEST_HORUS_ORCA_PATH.trimStart('/')).canExecute())
     } finally {
       base.deleteRecursively()
     }

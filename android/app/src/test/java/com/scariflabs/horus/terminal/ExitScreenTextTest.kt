@@ -31,6 +31,21 @@ class ExitScreenTextTest {
       TerminalSessionContract.appExitKind("shell", TerminalSessionContract.ExitStatus(0, null), "build failed\nexit"))
   }
 
+  @Test
+  fun `ctrl c stops orca server as a normal close but other failures stay unexpected`() {
+    for (status in listOf(TerminalSessionContract.ExitStatus(130, null), TerminalSessionContract.ExitStatus(null, "sigint"))) {
+      assertEquals(TerminalSessionContract.AppExitKind.CLOSED,
+        TerminalSessionContract.appExitKind("orca", status, "Orca Server v1.0.0 on Horus"))
+      assertEquals(TerminalSessionContract.AppExitKind.UNEXPECTED,
+        TerminalSessionContract.appExitKind("claude", status, ""))
+    }
+    for (status in listOf(TerminalSessionContract.ExitStatus(null, "sigkill"), TerminalSessionContract.ExitStatus(137, null),
+      TerminalSessionContract.ExitStatus(2, null))) {
+      assertEquals(TerminalSessionContract.AppExitKind.UNEXPECTED,
+        TerminalSessionContract.appExitKind("orca", status, "horus-orca: ORCA_PORT must be a number"))
+    }
+  }
+
   private fun row(text: String, columns: Int = text.length): Array<String> =
     Array(columns) { index -> text.getOrNull(index)?.toString() ?: " " }
 

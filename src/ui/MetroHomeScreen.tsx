@@ -50,6 +50,14 @@ function formatBytes(bytes: number): string {
 
 const harnessLogoSources = HARNESS_LOGO_SOURCES;
 
+/** Runs as the signed-in Linux user; `horus-orca serve` prints the pairing URL, then logs until Ctrl+C. */
+export const ORCA_SERVER_TARGET: MetroLaunchTarget = {
+  title: 'Orca Server',
+  eyebrow: 'REMOTE SERVER',
+  command: buildZshScriptCommand('exec horus-orca serve'),
+  toolchain: 'orca',
+};
+
 function StatTile({label, value, detail, divided}: {label: string; value: string; detail: string; divided: boolean}): React.JSX.Element {
   return (
     <View style={[styles.statTile, divided && styles.statDivider]}>
@@ -64,14 +72,25 @@ type AppTileProps = Readonly<{
   title: string;
   detail?: string;
   onPress: () => void;
+  /** Shown but not pressable, e.g. an app the signed-in user's Linux cannot run. */
+  disabled?: boolean;
+  /** Overrides the id derived from the logo; icon tiles otherwise share `metro-harness-shell`. */
+  testID?: string;
 }> & (
   | Readonly<{icon: string; logo?: never}>
   | Readonly<{logo: HarnessLogo; icon?: never}>
 );
 
-function AppTile({icon, logo, title, detail, onPress}: AppTileProps): React.JSX.Element {
+function AppTile({icon, logo, title, detail, disabled = false, testID, onPress}: AppTileProps): React.JSX.Element {
   return (
-    <Pressable accessibilityLabel={detail === undefined ? title : `${title}, ${detail}`} accessibilityRole="button" onPress={onPress} style={styles.appTile} testID={logo === undefined ? 'metro-harness-shell' : `metro-harness-${logo}`}>
+    <Pressable
+      accessibilityLabel={detail === undefined ? title : `${title}, ${detail}`}
+      accessibilityRole="button"
+      accessibilityState={{disabled}}
+      disabled={disabled}
+      onPress={disabled ? undefined : onPress}
+      style={[styles.appTile, disabled && styles.appTileDisabled]}
+      testID={testID ?? (logo === undefined ? 'metro-harness-shell' : `metro-harness-${logo}`)}>
       {logo === undefined
         ? <Text accessibilityElementsHidden style={styles.appIcon}>{icon}</Text>
         : <Image source={harnessLogoSources[logo]} resizeMode="contain" style={[styles.appLogo, logo === 'codex' && styles.codexLogo]} />}
@@ -83,6 +102,7 @@ function AppTile({icon, logo, title, detail, onPress}: AppTileProps): React.JSX.
 
 export function MetroHomeScreen({githubAccount, user, onOpenUser, accountIntro, onOpen, onOpenGithubLogin, onOpenGithubAccount, onOpenSettings, loadRecentSessions, onResumeSession, onTerminateSession}: MetroHomeScreenProps): React.JSX.Element {
   const [snapshot, setSnapshot] = React.useState<DeviceSnapshot | null>(null);
+  const orcaAvailable = user?.distro === 'debian';
   // The upgrade coach mark spotlights the user card; both are measured in
   // window coordinates so the hole lines up whatever the shell's insets.
   const userCardRef = React.useRef<React.ElementRef<typeof View>>(null);
@@ -271,6 +291,17 @@ export function MetroHomeScreen({githubAccount, user, onOpenUser, accountIntro, 
               <AppTile logo="opencode" title="OpenCode" onPress={() => onOpen({title: 'OpenCode', eyebrow: 'AI WORKBENCH', command: buildZshScriptCommand('opencode'), toolchain: 'opencode'})} />
               <AppTile icon=">_" title="Bare terminal" onPress={() => onOpen({title: 'Bare terminal', eyebrow: 'SHELL', command: buildZshCommand('mkdir -p /workspace/projects && cd /workspace/projects && exec zsh -l'), toolchain: 'shell'})} />
             </View>
+            <View style={styles.toolRow}>
+              {/* Orca Server is a glibc build: only a Debian user can run it. */}
+              <AppTile
+                detail={orcaAvailable ? 'Remote server for Orca Desktop and Mobile' : 'Needs a Debian user'}
+                disabled={!orcaAvailable}
+                icon="⇄"
+                onPress={() => onOpen(ORCA_SERVER_TARGET)}
+                testID="metro-orca"
+                title="Orca Server"
+              />
+            </View>
           </View>
 
           <Pressable accessibilityRole="button" onPress={() => onOpen({title: 'Files', eyebrow: 'WORKSPACE', kind: 'files'})} style={styles.filesTile} testID="metro-files">
@@ -452,6 +483,7 @@ const styles = StyleSheet.create({
   terminateError: {color: uiColors.danger, fontFamily: UI_FONT_FAMILY, fontSize: 9, marginBottom: 8},
   toolRow: {flexDirection: 'row', gap: 8, marginTop: 0, marginBottom: 8},
   appTile: {alignItems: 'center', backgroundColor: uiColors.panel, borderColor: uiColors.border, borderRadius: 12, borderWidth: 1, flex: 1, justifyContent: 'center', minHeight: 104, padding: 10},
+  appTileDisabled: {opacity: 0.5},
   appIcon: {color: uiColors.ink, fontFamily: UI_FONT_FAMILY, fontSize: 34, fontWeight: '700', height: 42, lineHeight: 42, textAlign: 'center'},
   appLogo: {height: 42, width: 42},
   codexLogo: {tintColor: uiColors.ink},

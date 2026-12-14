@@ -1278,6 +1278,7 @@ class TerminalSessionService : Service() {
     TerminalRuntimeContract.TOOLCHAIN_TARGET_CODEX -> "Codex"
     TerminalRuntimeContract.TOOLCHAIN_TARGET_OPENCODE -> "OpenCode"
     TerminalRuntimeContract.TOOLCHAIN_TARGET_GITHUB -> "GitHub CLI"
+    TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA -> "Orca Server"
     else -> "Bare terminal"
   }
 
@@ -1426,6 +1427,7 @@ class TerminalSessionService : Service() {
       TerminalRuntimeContract.TOOLCHAIN_TARGET_CLAUDE -> "claude-install.log"
       TerminalRuntimeContract.TOOLCHAIN_TARGET_CODEX -> "codex-install.log"
       TerminalRuntimeContract.TOOLCHAIN_TARGET_OPENCODE -> "opencode-install.log"
+      TerminalRuntimeContract.TOOLCHAIN_TARGET_ORCA -> "orca-install.log"
       else -> "alpine-bootstrap.log"
     }
     return File(home, ".cache/horus/$logName")

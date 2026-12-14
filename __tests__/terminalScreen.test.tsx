@@ -698,6 +698,65 @@ describe('TerminalScreen', () => {
     await ReactTestRenderer.act(async () => { renderer.unmount(); await flushAsync(); });
   });
 
+  test('tells an Alpine user that Orca Server needs a Debian user, with nothing to report', async () => {
+    const runtime = fakeRuntime();
+    const client = new TerminalSessionClient(runtime.spec, handler => {
+      runtime.listeners.push(handler);
+      return () => { runtime.listeners.splice(runtime.listeners.indexOf(handler), 1); };
+    });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <TerminalScreen client={client} runtime={runtime.spec} runtimeReady sessionCommand="exec horus-orca serve" toolchain="orca" />,
+      );
+      await flushAsync();
+    });
+    const has = (testID: string) => renderer.root.findAllByProps({testID}).length > 0;
+    await ReactTestRenderer.act(async () => {
+      runtime.emit({type: 'output', sessionId: 's-1-1', seq: 1, base64: encodeTestBase64('HORUS_INSTALL_STAGE=start\nHORUS_INSTALL_STAGE=orca\norca-install: Orca Server needs Debian (glibc); this Linux is Alpine (musl). Add a Debian user in Horus Settings.\nHORUS_INSTALL_STAGE=orca_failed\nHORUS_INSTALL_COMMAND_EXIT=3\n')});
+      await flushAsync();
+    });
+    await ReactTestRenderer.act(async () => {
+      runtime.emit({type: 'exit', sessionId: 's-1-1', reason: 'process_exit', exitCode: 1});
+      await flushAsync();
+    });
+    expect(has('terminal-install-failed')).toBe(true);
+    expect(renderer.root.findByProps({testID: 'terminal-install-failed-reason'}).props.children).toBe('Orca Server needs a Debian user; this user’s Linux is Alpine.');
+    expect(has('terminal-install-report')).toBe(false);
+    expect(renderer.root.findByProps({testID: 'terminal-install-failed-log'}).props.children).toContain('Stage: orca_failed');
+    await ReactTestRenderer.act(async () => { renderer.unmount(); await flushAsync(); });
+  });
+
+  test('stopping Orca Server with Ctrl+C closes it without asking for a crash report', async () => {
+    const runtime = fakeRuntime();
+    const client = new TerminalSessionClient(runtime.spec, handler => {
+      runtime.listeners.push(handler);
+      return () => { runtime.listeners.splice(runtime.listeners.indexOf(handler), 1); };
+    });
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      renderer = ReactTestRenderer.create(
+        <TerminalScreen client={client} runtime={runtime.spec} runtimeReady sessionCommand="exec horus-orca serve" toolchain="orca" />,
+      );
+      await flushAsync();
+    });
+    const has = (testID: string) => renderer.root.findAllByProps({testID}).length > 0;
+    await ReactTestRenderer.act(async () => {
+      runtime.emit({type: 'output', sessionId: 's-1-1', seq: 1, base64: encodeTestBase64('HORUS_INSTALL_STAGE=start\nHORUS_INSTALL_STAGE=orca\nHORUS_INSTALL_STAGE=ready\nHORUS_TOOLCHAIN_READY\nOrca Server\nPair: orca://pair\n')});
+      await flushAsync();
+    });
+    expect(has('terminal-install-failed')).toBe(false);
+    await ReactTestRenderer.act(async () => {
+      runtime.emit({type: 'exit', sessionId: 's-1-1', reason: 'process_exit', exitCode: 130});
+      await flushAsync();
+    });
+    expect(has('terminal-app-exited')).toBe(true);
+    expect(has('terminal-install-failed')).toBe(false);
+    expect(has('terminal-app-report')).toBe(false);
+    expect(has('terminal-app-restart')).toBe(true);
+    await ReactTestRenderer.act(async () => { renderer.unmount(); await flushAsync(); });
+  });
+
   test('shows why an install failed when it failed while Horus was in the background', async () => {
     const runtime = fakeRuntime();
     let changeAppState: ((state: AppStateStatus) => void) | undefined;
